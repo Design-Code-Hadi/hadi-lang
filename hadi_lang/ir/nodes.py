@@ -73,6 +73,18 @@ class FuncDef:
     line: int
 
 @dataclass
+class WebState:
+    name: str
+    init: Expr
+    line: int
+
+@dataclass
+class WebEvent:
+    button_label: str
+    body: List[Stmt]
+    line: int
+
+@dataclass
 class WebItem:
     kind: str
     text: str = ""
@@ -96,3 +108,5 @@ class HadiProgram:
     logic: List[Stmt] = field(default_factory=list)
     page_title: str = "سایت زبان هادی"
     web_sections: List[WebSection] = field(default_factory=list)
+    web_states: List[WebState] = field(default_factory=list)
+    web_events: List[WebEvent] = field(default_factory=list)

@@ -1,18 +1,18 @@
-import sys
+import sys, os
 from hadi_lang.frontend.parser import parse_file, HadiSyntaxError
 from hadi_lang.runtime.interpreter import run_program
 from hadi_lang.backends.llvm_gen import build_native
 from hadi_lang.backends.web_gen import build_web, serve_dev
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 def help_text():
     print(f"""زبان برنامه‌نویسی هادی — نسخه {VERSION}
 دستورات:
   hadi check <فایل.Hadi>                  بررسی خطاهای فایل بدون اجرا
-  hadi run <فایل.Hadi>                    اجرای فوری با موتور مفسری زنده
-  hadi dev <فایل.Hadi> [--port 8080]      پیش‌نمایش زنده وب با Hot Reload
-  hadi build <فایل.Hadi> --target web     ساخت خروجی نهایی وب (dist/index.html)
+  hadi run <فایل.Hadi>                    اجرای فوری (مفسر منطقی یا سرور زنده وب)
+  hadi dev <فایل.Hadi> [--port 8080]      پیش‌نمایش زنده وب با Hot Reload و WebAssembly
+  hadi build <فایل.Hadi> --target web     ساخت خروجی وب + فایل باینری WebAssembly (dist/app.wasm)
   hadi build <فایل.Hadi> --target native  کامپایل مستقیم با LLVM به فایل صفر و یک (build/app)""")
 
 def main():
@@ -33,12 +33,16 @@ def main():
     try:
         prog = parse_file(src)
         if cmd == "check":
-            print(f"بررسی موفق: {src} (توابع: {len(prog.functions)} | دستورات منطقی: {len(prog.logic)} | بخش‌های وب: {len(prog.web_sections)})")
+            print(
+                f"بررسی موفق: {src} "
+                f"(توابع: {len(prog.functions)} | حالت‌ها: {len(prog.web_states)} | "
+                f"رویدادها: {len(prog.web_events)} | منطق: {len(prog.logic)} | بخش‌های وب: {len(prog.web_sections)})"
+            )
         elif cmd == "run":
-            if prog.logic or prog.functions:
-                run_program(prog)
-            elif prog.web_sections:
+            if prog.web_sections and not prog.logic:
                 serve_dev(src)
+            elif prog.logic or prog.functions:
+                run_program(prog)
         elif cmd == "dev":
             port = 8080
             if "--port" in args:
@@ -49,8 +53,12 @@ def main():
             if "--target" in args:
                 target = args[args.index("--target") + 1]
             if target == "web":
-                out = build_web(prog, src)
-                print(f"خروجی وب ساخته شد -> {out}")
+                html_out, ll_out, wasm_out = build_web(prog, src)
+                if ll_out and wasm_out:
+                    size = os.path.getsize(wasm_out)
+                    print(f"کد میانی LLVM (وب) ساخته شد -> {ll_out}")
+                    print(f"فایل WebAssembly واقعی ساخته شد -> {wasm_out} ({size} بایت)")
+                print(f"خروجی وب ساخته شد -> {html_out}")
             elif target == "native":
                 ll, bin_path = build_native(prog)
                 print(f"کد میانی LLVM ساخته شد -> {ll}")

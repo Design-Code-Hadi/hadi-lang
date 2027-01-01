@@ -2,7 +2,8 @@ import re
 from hadi_lang.frontend.normalizer import normalize_line, clean_var_name
 from hadi_lang.ir.nodes import (
     HadiProgram, FuncDef, Assign, PrintExpr, PrintStr, ReturnStmt,
-    IfStmt, RepeatStmt, WhileStmt, Num, Var, BinOp, Call, WebSection, WebItem
+    IfStmt, RepeatStmt, WhileStmt, Num, Var, BinOp, Call,
+    WebSection, WebItem, WebState, WebEvent
 )
 
 COLORS = {
@@ -181,10 +182,158 @@ def _read_web_payload(raw_line, lines, idx):
         j += 1
     return "", idx
 
+def _parse_logic_block(items, idx, min_indent, state, prog, file_path, allow_func=False):
+    stmts = []
+    while idx < len(items):
+        line_no, indent, raw = items[idx]
+        if indent < min_indent:
+            break
+        n = normalize_line(raw)
+        clean = n.rstrip(".،")
+
+        if clean in ("تمام", "پایان"):
+            idx += 1
+            break
+
+        m_func = re.match(r"^کار\s+(.+?)(?:\s+با\s+ورودی\s+(.+?))?(?:\s+که\s+خروجی.*?)?\s*:$", n)
+        if m_func:
+            if not allow_func:
+                raise HadiSyntaxError(file_path, line_no, "تعریف «کار» باید در سطح اصلی بخش باشد.")
+            fname = clean_var_name(m_func.group(1))
+            params = []
+            if m_func.group(2):
+                raw_params = re.split(r"\s+و\s+|[،,]", m_func.group(2))
+                for p in raw_params:
+                    p_clean = re.sub(r"\([^)]*\)", "", p).strip()
+                    if p_clean:
+                        params.append(clean_var_name(p_clean))
+            idx += 1
+            if idx >= len(items) or items[idx][1] <= indent:
+                raise HadiSyntaxError(file_path, line_no, f"بدنه کار «{fname}» خالی است.")
+            fn_state = {"last": params[0] if params else None}
+            body, idx = _parse_logic_block(items, idx, items[idx][1], fn_state, prog, file_path, allow_func=False)
+            prog.functions.append(FuncDef(name=fname, params=params, body=body, line=line_no))
+            continue
+
+        m_if = re.match(r"^اگر\s+(.+?)(?:\s+(?:بود|است|باشد))?\s*:$", n)
+        if m_if:
+            cond = _parse_expr(m_if.group(1), state["last"], file_path, line_no)
+            idx += 1
+            if idx >= len(items) or items[idx][1] <= indent:
+                raise HadiSyntaxError(file_path, line_no, "بدنه شرط «اگر» خالی است.")
+            then_body, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
+            root_if = IfStmt(cond=cond, then_body=then_body, else_body=[], line=line_no)
+            tail_if = root_if
+
+            while idx < len(items) and items[idx][1] == indent:
+                n_next = normalize_line(items[idx][2])
+                m_elif = re.match(r"^وگرنه\s+اگر\s+(.+?)(?:\s+(?:بود|است|باشد))?\s*:$", n_next)
+                m_else = re.match(r"^وگرنه\s*:$", n_next)
+                if m_elif:
+                    e_line = items[idx][0]
+                    e_cond = _parse_expr(m_elif.group(1), state["last"], file_path, e_line)
+                    idx += 1
+                    if idx >= len(items) or items[idx][1] <= indent:
+                        raise HadiSyntaxError(file_path, e_line, "بدنه «وگرنه اگر» خالی است.")
+                    e_then, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
+                    nested = IfStmt(cond=e_cond, then_body=e_then, else_body=[], line=e_line)
+                    tail_if.else_body = [nested]
+                    tail_if = nested
+                elif m_else:
+                    e_line = items[idx][0]
+                    idx += 1
+                    if idx >= len(items) or items[idx][1] <= indent:
+                        raise HadiSyntaxError(file_path, e_line, "بدنه «وگرنه» خالی است.")
+                    tail_if.else_body, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
+                    break
+                else:
+                    break
+            stmts.append(root_if)
+            continue
+
+        m_rep = re.match(r"^تکرار\s+(.+?)\s+بار\s*:$", n)
+        if m_rep:
+            cnt = _parse_expr(m_rep.group(1), state["last"], file_path, line_no)
+            idx += 1
+            if idx >= len(items) or items[idx][1] <= indent:
+                raise HadiSyntaxError(file_path, line_no, "بدنه حلقه «تکرار» خالی است.")
+            body, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
+            stmts.append(RepeatStmt(count=cnt, body=body, line=line_no))
+            continue
+
+        m_whl = re.match(r"^تا\s+وقتی\s+(.+?)(?:\s+(?:است|بود|باشد))?\s*:$", n)
+        if m_whl:
+            cond = _parse_expr(m_whl.group(1), state["last"], file_path, line_no)
+            idx += 1
+            if idx >= len(items) or items[idx][1] <= indent:
+                raise HadiSyntaxError(file_path, line_no, "بدنه حلقه «تا وقتی» خالی است.")
+            body, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
+            stmts.append(WhileStmt(cond=cond, body=body, line=line_no))
+            continue
+
+        raw_clean = raw.rstrip(".،").strip()
+        m_pstr1 = re.match(r'^(?:بنویس|چاپ\s*کن|چاپ|نشان\s*بده|پیام)\s*[«"]([^»"]+)[»"]$', raw_clean)
+        m_pstr2 = re.match(r'^(?:متن\s+|پیام\s+)?[«"]([^»"]+)[»"]\s+را\s+(?:بنویس|چاپ\s*کن|نشان\s*بده)$', raw_clean)
+        m_pstr3 = re.match(r'^(?:بنویس|چاپ|پیام)\s*\(\s*[«"]([^»"]+)[»"]\s*\)$', raw_clean)
+        if m_pstr1 or m_pstr2 or m_pstr3:
+            text = (m_pstr1 or m_pstr2 or m_pstr3).group(1)
+            stmts.append(PrintStr(text=text, line=line_no))
+            idx += 1
+            continue
+
+        m_ret1 = re.match(r"^(.+?)\s+را\s+برگردان$", clean)
+        m_ret2 = re.match(r"^برگردان\s+(.+)$", clean)
+        if m_ret1 or m_ret2:
+            expr = _parse_expr((m_ret1 or m_ret2).group(1), state["last"], file_path, line_no)
+            stmts.append(ReturnStmt(expr=expr, line=line_no))
+            idx += 1
+            continue
+
+        m_delta = re.match(r"^(.+?)\s+را\s+(.+?)\s*(?:واحد|تا)?\s+(زیاد|اضافه|کم)\s+کن$", clean)
+        if m_delta:
+            vname = state["last"] if m_delta.group(1).strip() in ("آن", "اون") else clean_var_name(m_delta.group(1))
+            if not vname:
+                raise HadiSyntaxError(file_path, line_no, "متغیری برای تغییر مشخص نیست.")
+            amt = _parse_expr(m_delta.group(2), state["last"], file_path, line_no)
+            op = "-" if m_delta.group(3) == "کم" else "+"
+            stmts.append(Assign(name=vname, expr=BinOp(op, Var(vname), amt), line=line_no))
+            state["last"] = vname
+            idx += 1
+            continue
+
+        m_print1 = re.match(r"^(.+?)\s+را\s+(?:بنویس|چاپ کن|نشان بده)$", clean)
+        m_print2 = re.match(r"^(?:چاپ|بنویس)\s*\((.+)\)$", clean)
+        if m_print1 or m_print2:
+            expr = _parse_expr((m_print1 or m_print2).group(1), state["last"], file_path, line_no)
+            stmts.append(PrintExpr(expr=expr, line=line_no))
+            idx += 1
+            continue
+
+        m_ass1 = re.match(r"^(.+?)\s+را\s+(.+?)\s+(?:در نظر بگیر|بگذار|قرار بده)$", clean)
+        m_ass2 = re.match(r"^(.+?)\s+برابر\s+است\s+با\s+(.+)$", clean)
+        m_ass3 = re.match(r"^(.+?)\s+برابر\s+(.+?)\s+(?:باشد|است)$", clean)
+        m_ass4 = re.match(r"^(.+?)\s*=\s*(.+)$", clean)
+        if m_ass1 or m_ass2 or m_ass3 or m_ass4:
+            m = m_ass1 or m_ass2 or m_ass3 or m_ass4
+            name = clean_var_name(m.group(1))
+            expr = _parse_expr(m.group(2), state["last"], file_path, line_no)
+            stmts.append(Assign(name=name, expr=expr, line=line_no))
+            state["last"] = name
+            idx += 1
+            continue
+
+        raise HadiSyntaxError(
+            file_path, line_no,
+            f"دستور «{raw}» قابل فهم نیست.",
+            "مثال: «قیمت را ۲۵۰ در نظر بگیر.» یا «اگر جمع بیشتر از ۵۰۰ بود:» یا «بنویس «سلام».»"
+        )
+    return stmts, idx
+
 def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
     current_sec = None
     heading_side = "left"
     last_side = "right"
+    logic_state = {"last": None}
 
     def ensure_sec():
         nonlocal current_sec
@@ -194,8 +343,46 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
 
     i = 0
     while i < len(web_lines):
-        line_no, _, raw = web_lines[i]
+        line_no, indent, raw = web_lines[i]
         n = normalize_line(raw)
+
+        # حالت واکنش‌گرا
+        if n.startswith("حالت "):
+            rest = n[len("حالت "):].rstrip(".،").strip()
+            m1 = re.match(r"^(.+?)\s+را\s+(.+?)\s+(?:در نظر بگیر|بگذار|قرار بده)$", rest)
+            m2 = re.match(r"^(.+?)\s+برابر\s+است\s+با\s+(.+)$", rest)
+            m3 = re.match(r"^(.+?)\s+برابر\s+(.+?)\s+(?:باشد|است)$", rest)
+            m4 = re.match(r"^(.+?)\s*=\s*(.+)$", rest)
+            m = m1 or m2 or m3 or m4
+            if not m:
+                raise HadiSyntaxError(
+                    file_path, line_no,
+                    f"تعریف حالت «{raw}» نامعتبر است.",
+                    "مثال: «حالت تعداد_سبد برابر ۰ باشد.»"
+                )
+            sname = clean_var_name(m.group(1))
+            sexpr = _parse_expr(m.group(2), logic_state["last"], file_path, line_no)
+            prog.web_states.append(WebState(name=sname, init=sexpr, line=line_no))
+            logic_state["last"] = sname
+            i += 1
+            continue
+
+        # رویداد کلیک روی دکمه
+        m_click = re.match(
+            r'^(?:اگر|هر\s*وقت|وقتی)\s+روی\s+(?:این\s+)?دکمه\s*[«"]([^»"]+)[»"]\s+کلیک\s+شد\s*:$',
+            n,
+        )
+        if m_click:
+            btn_label = normalize_line(m_click.group(1))
+            if i + 1 >= len(web_lines) or web_lines[i + 1][1] <= indent:
+                raise HadiSyntaxError(file_path, line_no, f"بدنه رویداد کلیک دکمه «{btn_label}» خالی است.")
+            ev_body, next_i = _parse_logic_block(
+                web_lines, i + 1, web_lines[i + 1][1], logic_state, prog, file_path, allow_func=False
+            )
+            prog.web_events.append(WebEvent(button_label=btn_label, body=ev_body, line=line_no))
+            i = next_i
+            continue
+
         if "عنوان اصلی" in n:
             prog.page_title, i = _read_web_payload(raw, web_lines, i)
         elif "بخش" in n and any(k in n for k in ("بساز", "ابعاد", "بک گراند", "پس زمینه")):
@@ -235,164 +422,6 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
         else:
             raise HadiSyntaxError(file_path, line_no, f"دستور وب «{raw}» شناخته نشد.")
         i += 1
-
-def _parse_logic_block(items, idx, min_indent, state, prog, file_path, allow_func=False):
-    stmts = []
-    while idx < len(items):
-        line_no, indent, raw = items[idx]
-        if indent < min_indent:
-            break
-        n = normalize_line(raw)
-        clean = n.rstrip(".،")
-
-        if clean in ("تمام", "پایان"):
-            idx += 1
-            break
-
-        # تابع (کار)
-        m_func = re.match(r"^کار\s+(.+?)(?:\s+با\s+ورودی\s+(.+?))?(?:\s+که\s+خروجی.*?)?\s*:$", n)
-        if m_func:
-            if not allow_func:
-                raise HadiSyntaxError(file_path, line_no, "تعریف «کار» باید در سطح اصلی بخش باشد.")
-            fname = clean_var_name(m_func.group(1))
-            params = []
-            if m_func.group(2):
-                raw_params = re.split(r"\s+و\s+|[،,]", m_func.group(2))
-                for p in raw_params:
-                    p_clean = re.sub(r"\([^)]*\)", "", p).strip()
-                    if p_clean:
-                        params.append(clean_var_name(p_clean))
-            idx += 1
-            if idx >= len(items) or items[idx][1] <= indent:
-                raise HadiSyntaxError(file_path, line_no, f"بدنه کار «{fname}» خالی است.")
-            fn_state = {"last": params[0] if params else None}
-            body, idx = _parse_logic_block(items, idx, items[idx][1], fn_state, prog, file_path, allow_func=False)
-            prog.functions.append(FuncDef(name=fname, params=params, body=body, line=line_no))
-            continue
-
-        # شرط اگر / وگرنه اگر / وگرنه
-        m_if = re.match(r"^اگر\s+(.+?)(?:\s+(?:بود|است|باشد))?\s*:$", n)
-        if m_if:
-            cond = _parse_expr(m_if.group(1), state["last"], file_path, line_no)
-            idx += 1
-            if idx >= len(items) or items[idx][1] <= indent:
-                raise HadiSyntaxError(file_path, line_no, "بدنه شرط «اگر» خالی است.")
-            then_body, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
-            else_body = []
-
-            root_if = IfStmt(cond=cond, then_body=then_body, else_body=else_body, line=line_no)
-            tail_if = root_if
-
-            while idx < len(items) and items[idx][1] == indent:
-                n_next = normalize_line(items[idx][2])
-                m_elif = re.match(r"^وگرنه\s+اگر\s+(.+?)(?:\s+(?:بود|است|باشد))?\s*:$", n_next)
-                m_else = re.match(r"^وگرنه\s*:$", n_next)
-                if m_elif:
-                    e_line = items[idx][0]
-                    e_cond = _parse_expr(m_elif.group(1), state["last"], file_path, e_line)
-                    idx += 1
-                    if idx >= len(items) or items[idx][1] <= indent:
-                        raise HadiSyntaxError(file_path, e_line, "بدنه «وگرنه اگر» خالی است.")
-                    e_then, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
-                    nested = IfStmt(cond=e_cond, then_body=e_then, else_body=[], line=e_line)
-                    tail_if.else_body = [nested]
-                    tail_if = nested
-                elif m_else:
-                    e_line = items[idx][0]
-                    idx += 1
-                    if idx >= len(items) or items[idx][1] <= indent:
-                        raise HadiSyntaxError(file_path, e_line, "بدنه «وگرنه» خالی است.")
-                    tail_if.else_body, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
-                    break
-                else:
-                    break
-            stmts.append(root_if)
-            continue
-
-        # حلقه تکرار N بار
-        m_rep = re.match(r"^تکرار\s+(.+?)\s+بار\s*:$", n)
-        if m_rep:
-            cnt = _parse_expr(m_rep.group(1), state["last"], file_path, line_no)
-            idx += 1
-            if idx >= len(items) or items[idx][1] <= indent:
-                raise HadiSyntaxError(file_path, line_no, "بدنه حلقه «تکرار» خالی است.")
-            body, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
-            stmts.append(RepeatStmt(count=cnt, body=body, line=line_no))
-            continue
-
-        # حلقه تا وقتی
-        m_whl = re.match(r"^تا\s+وقتی\s+(.+?)(?:\s+(?:است|بود|باشد))?\s*:$", n)
-        if m_whl:
-            cond = _parse_expr(m_whl.group(1), state["last"], file_path, line_no)
-            idx += 1
-            if idx >= len(items) or items[idx][1] <= indent:
-                raise HadiSyntaxError(file_path, line_no, "بدنه حلقه «تا وقتی» خالی است.")
-            body, idx = _parse_logic_block(items, idx, items[idx][1], state, prog, file_path)
-            stmts.append(WhileStmt(cond=cond, body=body, line=line_no))
-            continue
-
-        # چاپ متن مستقیم (حفظ نگارش اصلی فارسی از raw)
-        raw_clean = raw.rstrip(".،").strip()
-        m_pstr1 = re.match(r'^(?:بنویس|چاپ\s*کن|چاپ|نشان\s*بده)\s*[«"]([^»"]+)[»"]$', raw_clean)
-        m_pstr2 = re.match(r'^(?:متن\s+)?[«"]([^»"]+)[»"]\s+را\s+(?:بنویس|چاپ\s*کن|نشان\s*بده)$', raw_clean)
-        m_pstr3 = re.match(r'^(?:بنویس|چاپ)\s*\(\s*[«"]([^»"]+)[»"]\s*\)$', raw_clean)
-        if m_pstr1 or m_pstr2 or m_pstr3:
-            text = (m_pstr1 or m_pstr2 or m_pstr3).group(1)
-            stmts.append(PrintStr(text=text, line=line_no))
-            idx += 1
-            continue
-
-        # بازگشت مقدار از کار
-        m_ret1 = re.match(r"^(.+?)\s+را\s+برگردان$", clean)
-        m_ret2 = re.match(r"^برگردان\s+(.+)$", clean)
-        if m_ret1 or m_ret2:
-            expr = _parse_expr((m_ret1 or m_ret2).group(1), state["last"], file_path, line_no)
-            stmts.append(ReturnStmt(expr=expr, line=line_no))
-            idx += 1
-            continue
-
-        # افزایش / کاهش طبیعی متغیر
-        m_delta = re.match(r"^(.+?)\s+را\s+(.+?)\s*(?:واحد|تا)?\s+(زیاد|اضافه|کم)\s+کن$", clean)
-        if m_delta:
-            vname = state["last"] if m_delta.group(1).strip() in ("آن", "اون") else clean_var_name(m_delta.group(1))
-            if not vname:
-                raise HadiSyntaxError(file_path, line_no, "متغیری برای تغییر مشخص نیست.")
-            amt = _parse_expr(m_delta.group(2), state["last"], file_path, line_no)
-            op = "-" if m_delta.group(3) == "کم" else "+"
-            stmts.append(Assign(name=vname, expr=BinOp(op, Var(vname), amt), line=line_no))
-            state["last"] = vname
-            idx += 1
-            continue
-
-        # چاپ عدد/عبارت
-        m_print1 = re.match(r"^(.+?)\s+را\s+(?:بنویس|چاپ کن|نشان بده)$", clean)
-        m_print2 = re.match(r"^(?:چاپ|بنویس)\s*\((.+)\)$", clean)
-        if m_print1 or m_print2:
-            expr = _parse_expr((m_print1 or m_print2).group(1), state["last"], file_path, line_no)
-            stmts.append(PrintExpr(expr=expr, line=line_no))
-            idx += 1
-            continue
-
-        # تعریف / مقداردهی متغیر
-        m_ass1 = re.match(r"^(.+?)\s+را\s+(.+?)\s+(?:در نظر بگیر|بگذار|قرار بده)$", clean)
-        m_ass2 = re.match(r"^(.+?)\s+برابر\s+است\s+با\s+(.+)$", clean)
-        m_ass3 = re.match(r"^(.+?)\s+برابر\s+(.+?)\s+(?:باشد|است)$", clean)
-        m_ass4 = re.match(r"^(.+?)\s*=\s*(.+)$", clean)
-        if m_ass1 or m_ass2 or m_ass3 or m_ass4:
-            m = m_ass1 or m_ass2 or m_ass3 or m_ass4
-            name = clean_var_name(m.group(1))
-            expr = _parse_expr(m.group(2), state["last"], file_path, line_no)
-            stmts.append(Assign(name=name, expr=expr, line=line_no))
-            state["last"] = name
-            idx += 1
-            continue
-
-        raise HadiSyntaxError(
-            file_path, line_no,
-            f"دستور «{raw}» قابل فهم نیست.",
-            "مثال: «قیمت را ۲۵۰ در نظر بگیر.» یا «اگر جمع بیشتر از ۵۰۰ بود:» یا «بنویس «سلام».»"
-        )
-    return stmts, idx
 
 def parse_file(file_path: str) -> HadiProgram:
     raw_lines = open(file_path, encoding="utf-8").read().splitlines()
