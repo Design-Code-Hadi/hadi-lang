@@ -45,6 +45,7 @@ WASM_RUNTIME_JS = r"""
     }
 
     function hadiTrigger(eventIdx) {
+      if (window.__HADI_EDIT_MODE__) return;
       if (!hadiWasm) return;
       const fn = hadiWasm['hadi_event_' + eventIdx];
       if (fn) {
@@ -111,6 +112,49 @@ HOT_RELOAD_JS = r"""
   </script>
 """
 
+STUDIO_EDIT_JS = r"""
+  <style>
+    body.hadi-edit-on [data-hadi-el] { cursor: pointer !important; position: relative; transition: outline .12s, box-shadow .12s; }
+    body.hadi-edit-on [data-hadi-el]:hover { outline: 2px dashed #3b82f6; outline-offset: 3px; }
+    body.hadi-edit-on [data-hadi-el].hadi-selected { outline: 3px solid #2563eb !important; outline-offset: 3px; box-shadow: 0 0 0 6px rgba(37,99,235,0.14); }
+  </style>
+  <script>
+    window.__HADI_EDIT_MODE__ = __EDIT_INITIAL__;
+    if (window.__HADI_EDIT_MODE__) document.body.classList.add('hadi-edit-on');
+
+    function clearSel() {
+      document.querySelectorAll('.hadi-selected').forEach(el => el.classList.remove('hadi-selected'));
+    }
+
+    document.addEventListener('click', function(e) {
+      if (!window.__HADI_EDIT_MODE__) return;
+      const target = e.target.closest('[data-hadi-el]');
+      if (!target) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearSel();
+      target.classList.add('hadi-selected');
+      window.parent.postMessage({
+        type: 'hadi-select',
+        el: target.getAttribute('data-hadi-el'),
+        sec: target.hasAttribute('data-sec') ? Number(target.getAttribute('data-sec')) : null,
+        col: target.getAttribute('data-col') || null,
+        idx: target.hasAttribute('data-idx') ? Number(target.getAttribute('data-idx')) : null,
+        kind: target.getAttribute('data-kind') || null
+      }, '*');
+    }, true);
+
+    window.addEventListener('message', function(e) {
+      if (!e.data) return;
+      if (e.data.type === 'hadi-set-edit-mode') {
+        window.__HADI_EDIT_MODE__ = !!e.data.enabled;
+        document.body.classList.toggle('hadi-edit-on', window.__HADI_EDIT_MODE__);
+        if (!window.__HADI_EDIT_MODE__) clearSel();
+      }
+    });
+  </script>
+"""
+
 def _placeholder_svg(label, w, h):
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
@@ -131,51 +175,66 @@ def _interpolate_states(text: str, state_set):
         return m.group(0)
     return re.sub(r"\{([^{}]+)\}", repl, escaped)
 
-def _render_item(item, base_dir, out_dir, state_set, event_map):
+def _render_item(item, base_dir, out_dir, state_set, event_map, studio_attrs="", asset_prefix=""):
     if item.kind == "img":
         if out_dir and item.src:
             local = os.path.normpath(os.path.join(base_dir, item.src))
             if os.path.isfile(local):
                 shutil.copy2(local, os.path.join(out_dir, os.path.basename(local)))
         fb = _placeholder_svg(item.src, item.w, item.h)
+        src_val = item.src
+        if asset_prefix and src_val and not src_val.startswith(("http://", "https://", "data:", "/")):
+            src_val = asset_prefix + src_val.lstrip("./")
         return (
-            f'<img class="hadi-img" src="{html.escape(item.src)}" width="{item.w}" height="{item.h}" '
+            f'<img class="hadi-img" src="{html.escape(src_val)}" width="{item.w}" height="{item.h}" '
             f'style="width:{item.w}px;max-width:100%;height:auto;aspect-ratio:{item.w}/{item.h};" '
-            f'alt="تصویر" onerror="this.onerror=null;this.src=\'{fb}\';">'
+            f'alt="تصویر" onerror="this.onerror=null;this.src=\'{fb}\';"{studio_attrs}>'
         )
     if item.kind == "h2":
-        return f'<h2 class="hadi-title">{_interpolate_states(item.text, state_set)}</h2>'
+        return f'<h2 class="hadi-title"{studio_attrs}>{_interpolate_states(item.text, state_set)}</h2>'
     if item.kind == "p":
-        return f'<p class="hadi-text">{_interpolate_states(item.text, state_set)}</p>'
+        return f'<p class="hadi-text"{studio_attrs}>{_interpolate_states(item.text, state_set)}</p>'
     if item.kind == "button":
         norm_lbl = normalize_line(item.text)
         ev_idx = event_map.get(norm_lbl)
         ev_attr = f' onclick="hadiTrigger({ev_idx})"' if ev_idx is not None else ""
-        return f'<button class="hadi-btn" style="background:{item.color};"{ev_attr}>{_interpolate_states(item.text, state_set)}</button>'
+        return f'<button class="hadi-btn" style="background:{item.color};"{ev_attr}{studio_attrs}>{_interpolate_states(item.text, state_set)}</button>'
     return ""
 
-def render_body(prog, base_dir, out_dir=None):
+def render_body(prog, base_dir, out_dir=None, studio_mode=False, asset_prefix=""):
     state_set = {st.name for st in prog.web_states}
     event_map = {ev.button_label: idx for idx, ev in enumerate(prog.web_events)}
-    parts = [f'<h1 class="page-header">{_interpolate_states(prog.page_title, state_set)}</h1>']
-    for sec in prog.web_sections:
+    t_attr = ' data-hadi-el="title"' if studio_mode else ""
+    parts = [f'<h1 class="page-header"{t_attr}>{_interpolate_states(prog.page_title, state_set)}</h1>']
+    for sec_idx, sec in enumerate(prog.web_sections):
         cols = []
         for cname in ("right", "center", "left"):
             items = getattr(sec, cname)
             if items:
-                inner = "\n".join(_render_item(x, base_dir, out_dir, state_set, event_map) for x in items)
-                cols.append(f'<div class="hadi-col hadi-{cname}">{inner}</div>')
+                rendered_items = []
+                for item_idx, x in enumerate(items):
+                    s_attr = (
+                        f' data-hadi-el="item" data-sec="{sec_idx}" data-col="{cname}" '
+                        f'data-idx="{item_idx}" data-kind="{x.kind}"'
+                        if studio_mode else ""
+                    )
+                    rendered_items.append(_render_item(x, base_dir, out_dir, state_set, event_map, s_attr, asset_prefix))
+                cols.append(f'<div class="hadi-col hadi-{cname}">' + "\n".join(rendered_items) + "</div>")
+        sec_attr = f' data-hadi-el="section" data-sec="{sec_idx}"' if studio_mode else ""
         parts.append(
-            f'<section class="hadi-section" style="width:{sec.w}px;min-height:{sec.h}px;background:{sec.bg};">'
+            f'<section class="hadi-section" style="width:{sec.w}px;min-height:{sec.h}px;background:{sec.bg};"{sec_attr}>'
             + "".join(cols) + "</section>"
         )
     return "\n".join(parts)
 
-def render_full_page(prog, base_dir, state_names, web_strings, wasm_url, out_dir=None, dev_mode=False):
-    body_html = render_body(prog, base_dir, out_dir)
+def render_full_page(
+    prog, base_dir, state_names, web_strings, wasm_url,
+    out_dir=None, dev_mode=False, studio_mode=False, studio_edit=True, asset_prefix=""
+):
+    body_html = render_body(prog, base_dir, out_dir, studio_mode=studio_mode, asset_prefix=asset_prefix)
     has_wasm = bool(prog.web_states or prog.web_events)
     runtime_js = ""
-    if has_wasm or dev_mode:
+    if has_wasm or dev_mode or studio_mode:
         runtime_js = (
             WASM_RUNTIME_JS
             .replace("__STATE_NAMES__", json.dumps(state_names, ensure_ascii=False))
@@ -184,6 +243,7 @@ def render_full_page(prog, base_dir, state_names, web_strings, wasm_url, out_dir
             .replace("__WASM_URL__", wasm_url)
         )
     hot_js = HOT_RELOAD_JS if dev_mode else ""
+    studio_js = STUDIO_EDIT_JS.replace("__EDIT_INITIAL__", "true" if studio_edit else "false") if studio_mode else ""
     wasm_badge = " | موتور WebAssembly (LLVM) فعال" if has_wasm else ""
 
     return f"""<!DOCTYPE html>
@@ -196,13 +256,13 @@ def render_full_page(prog, base_dir, state_names, web_strings, wasm_url, out_dir
     * {{ box-sizing: border-box; }}
     body {{ margin:0; padding:24px 16px; font-family:Tahoma, system-ui, sans-serif; background:#f1f5f9; color:#0f172a; display:flex; flex-direction:column; align-items:center; gap:20px; }}
     #hadi-root {{ width:100%; display:flex; flex-direction:column; align-items:center; gap:20px; }}
-    .page-header {{ margin:0; font-size:1.7rem; color:#1e293b; text-align:center; }}
+    .page-header {{ margin:0; font-size:1.7rem; color:#1e293b; text-align:center; padding:4px 10px; border-radius:10px; }}
     .hadi-section {{ max-width:100%; padding:24px; border-radius:16px; box-shadow:0 10px 30px rgba(0,0,0,0.08); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:24px; }}
     .hadi-col {{ flex:1 1 220px; }}
     .hadi-center {{ text-align:center; }}
     .hadi-img {{ display:block; object-fit:contain; border-radius:12px; background:#fff; }}
-    .hadi-title {{ margin:0 0 12px 0; font-size:1.5rem; color:#0f172a; }}
-    .hadi-text {{ margin:0 0 16px 0; line-height:1.9; font-size:1.05rem; color:#475569; }}
+    .hadi-title {{ margin:0 0 12px 0; font-size:1.5rem; color:#0f172a; border-radius:8px; }}
+    .hadi-text {{ margin:0 0 16px 0; line-height:1.9; font-size:1.05rem; color:#475569; border-radius:8px; }}
     .hadi-state {{ display:inline-block; background:#e2e8f0; color:#0f172a; font-weight:bold; padding:1px 8px; border-radius:8px; margin:0 2px; }}
     .hadi-btn {{ border:none; color:#fff; padding:12px 20px; margin:4px 0 4px 8px; border-radius:10px; font-family:inherit; font-size:0.98rem; cursor:pointer; transition:transform .12s, opacity .15s; }}
     .hadi-btn:active {{ transform:scale(0.96); opacity:0.9; }}
@@ -211,7 +271,7 @@ def render_full_page(prog, base_dir, state_names, web_strings, wasm_url, out_dir
 </head>
 <body>
   <div id="hadi-root">{body_html}</div>
-  <footer class="hadi-badge">زبان برنامه‌نویسی هادی — نسخه 0.6{wasm_badge}</footer>{runtime_js}{hot_js}
+  <footer class="hadi-badge">زبان برنامه‌نویسی هادی — نسخه 0.7{wasm_badge}</footer>{runtime_js}{hot_js}{studio_js}
 </body>
 </html>"""
 

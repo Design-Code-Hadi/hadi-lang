@@ -391,7 +391,7 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
             prog.web_sections.append(current_sec)
         elif "تصویر" in n:
             ensure_sec()
-            m = re.search(r"تصویر\s+([./\w\-]+\.\w+)", raw)
+            m = re.search(r"تصویر\s+([./a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", raw)
             src = m.group(1) if m else ""
             iw, ih = _parse_dims(n, 300, 300)
             side = _parse_side(n, "right")
@@ -401,8 +401,9 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
             ensure_sec()
             m = re.search(r'[«"]([^»"]+)[»"]', raw)
             label = m.group(1) if m else "دکمه"
-            color = _parse_color(n, "#16a34a", any_word=True)
-            side = heading_side if ("تیتر" in n or "پاراگراف" in n) else _parse_side(n, last_side)
+            n_clean = re.sub(r'[«"][^»"]+[»"]', "", n)
+            color = _parse_color(n_clean, "#16a34a", any_word=True)
+            side = heading_side if ("تیتر" in n_clean or "پاراگراف" in n_clean) else _parse_side(n_clean, last_side)
             last_side = side
             getattr(current_sec, side).append(WebItem(kind="button", text=label, color=color))
         elif "پاراگراف" in n or "متن" in n:

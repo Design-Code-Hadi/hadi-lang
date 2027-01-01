@@ -4,12 +4,14 @@ from hadi_lang.runtime.interpreter import run_program
 from hadi_lang.backends.llvm_gen import build_native, build_server_native
 from hadi_lang.backends.web_gen import build_web, serve_dev
 from hadi_lang.backends.server_gen import serve_dev_server, build_shared_host
+from hadi_lang.studio.server import serve_studio
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 def help_text():
     print(f"""زبان برنامه‌نویسی هادی — نسخه {VERSION}
 دستورات:
+  hadi studio [فایل.Hadi] [--port 7000]        باز کردن استودیوی زنده دوطرفه در مرورگر
   hadi check <فایل.Hadi>                       بررسی خطاهای فایل بدون اجرا
   hadi run <فایل.Hadi> [--port 8000]           اجرای فوری (منطق / وب / سرور زنده)
   hadi dev <فایل.Hadi> [--port 8080]           پیش‌نمایش زنده با Hot Reload
@@ -28,11 +30,19 @@ def main():
         return
 
     cmd = args[0]
+    port = int(args[args.index("--port") + 1]) if "--port" in args else None
+
+    if cmd == "studio":
+        default_file = None
+        if len(args) >= 2 and not args[1].startswith("--"):
+            default_file = args[1]
+        serve_studio(root_dir=".", default_file=default_file, port=port or 7000)
+        return
+
     if len(args) < 2:
         print("خطا: نام فایل .Hadi را وارد نکردید.")
         return
     src = args[1]
-    port = int(args[args.index("--port") + 1]) if "--port" in args else None
 
     try:
         prog = parse_file(src)
