@@ -108,6 +108,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         <button onclick="insertSnippet('p')">+ پاراگراف</button>
         <button onclick="insertSnippet('btn')">+ دکمه</button>
         <button onclick="insertSnippet('img')">+ تصویر</button>
+        <button onclick="insertSnippet('divider')">+ خط جداکننده</button>
         <button onclick="insertSnippet('state')">+ حالت</button>
         <button onclick="insertSnippet('click')">+ رویداد کلیک</button>
       </div>
@@ -301,6 +302,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         p: '\n        یک پاراگراف در سمت چپ بنویس:\n            متن جدید در زبان هادی.\n',
         btn: '\n        یک دکمه آبی در سمت چپ بساز و رویش بنویس «کلیک کن».\n',
         img: '\n        تصویر ./hp.webp را با ابعاد ۴۰۰ در ۴۰۰ در سمت راست قرار بده.\n',
+        divider: '\n        یک خط مشکی جداکننده در سمت چپ قرار بده.\n',
         state: '\n    حالت شمارنده برابر ۰ باشد.\n',
         click: '\n    اگر روی دکمه «کلیک کن» کلیک شد:\n        بنویس «دکمه با موفقیت کلیک شد!».\n'
       };
@@ -395,7 +397,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         '<div class="insp-grid">' +
         '<div class="field"><label>نوع عنصر</label><select id="qaKind">' +
         '<option value="h2">تیتر</option><option value="p">پاراگراف</option>' +
-        '<option value="button">دکمه</option><option value="img">تصویر</option></select></div>' +
+        '<option value="button">دکمه</option><option value="img">تصویر</option><option value="divider">خط جداکننده</option></select></div>' +
         '<div class="field"><label>ستون</label><select id="qaCol">' +
         '<option value="right">سمت راست</option><option value="center">وسط</option><option value="left" selected>سمت چپ</option></select></div>' +
         '<div class="field"><label>در کدام بخش؟</label><select id="qaSec">' + secOpts + '</select></div>' +
@@ -465,13 +467,16 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         const sec = visualModel.sections[sel.sec];
         if (!sec || !sec[sel.col] || !sec[sel.col][sel.idx]) return;
         const item = sec[sel.col][sel.idx];
-        const kindFa = { h2: 'تیتر', p: 'پاراگراف', button: 'دکمه', img: 'تصویر' }[item.kind] || 'عنصر';
+        const kindFa = { h2: 'تیتر', p: 'پاراگراف', button: 'دکمه', img: 'تصویر', divider: 'خط جداکننده' }[item.kind] || 'عنصر';
 
         let fields = '';
         if (item.kind === 'img') {
           fields += '<div class="field"><label>مسیر تصویر</label><input id="fSrc" dir="ltr" value="' + escAttr(item.src) + '" oninput="queueVisual(liveItem, 100)"></div>';
           fields += '<div class="field"><label>عرض</label><input id="fIW" type="number" value="' + item.w + '" oninput="queueVisual(liveItem, 80)"></div>';
           fields += '<div class="field"><label>ارتفاع</label><input id="fIH" type="number" value="' + item.h + '" oninput="queueVisual(liveItem, 80)"></div>';
+        } else if (item.kind === 'divider') {
+          fields += '<div class="field"><label>ضخامت خط (پیکسل)</label><input id="fThick" type="number" min="1" max="20" value="' + (item.h || 2) + '" oninput="queueVisual(liveItem, 60)"></div>';
+          fields += '<div class="field"><label>رنگ خط</label><input id="fColor" type="color" value="' + escAttr(item.color) + '" oninput="queueVisual(liveItem, 50)">' + swatchButtons('fColor', 'item') + '</div>';
         } else {
           fields += '<div class="field"><label>متن ' + kindFa + '</label><input id="fText" value="' + escAttr(item.text) + '" oninput="queueVisual(liveItem, 70)"></div>';
         }
@@ -538,6 +543,10 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       if (document.getElementById('fIH')) {
         const ih = Number(document.getElementById('fIH').value);
         if (ih >= 32) payload.h = ih;
+      }
+      if (document.getElementById('fThick')) {
+        const th = Number(document.getElementById('fThick').value);
+        if (th >= 1 && th <= 20) payload.h = th;
       }
       sendVisualEdit('update_item', payload, (data) => {
         if (newCol !== prevCol && data.visual_model && data.visual_model.sections[lastSelected.sec]) {
@@ -818,14 +827,16 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
                     prog = parse_file(fpath)
                     buf = io.StringIO()
                     if mode == "run":
-                        if prog.logic or prog.functions:
+                        if prog.logic:
                             with contextlib.redirect_stdout(buf):
                                 run_program(prog)
                             out = buf.getvalue() or "برنامه بدون خروجی متنی اجرا شد."
+                        elif prog.web_sections or prog.web_states:
+                            out = "این فایل یک صفحه وب تعاملی است و در تب «پیش‌نمایش و ویرایش بصری» زنده اجرا می‌شود. برای تست دکمه‌ها، گزینه «تست کلیک (WASM)» را بزنید."
                         elif prog.server:
                             out = f"بخش سرور سالم است (پورت {prog.server.port}، مسیرها: {len(prog.server.routes)}، آپلود: {len(prog.server.upload_rules)})."
                         else:
-                            out = "بخش وب در پنل پیش‌نمایش به صورت زنده فعال است."
+                            out = "دستوری برای اجرا در این فایل پیدا نشد."
                     elif mode == "build_web":
                         h, ll, w = build_web(prog, fpath, out_dir=os.path.join(root_dir, "dist"))
                         out = f"خروجی وب ساخته شد:\n- {h}" + (f"\n- {w} ({os.path.getsize(w)} بایت)" if w else "")

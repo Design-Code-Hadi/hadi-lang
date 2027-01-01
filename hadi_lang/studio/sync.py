@@ -176,6 +176,17 @@ def regenerate_hadi_source(raw_text: str, prog: HadiProgram, renamed_button=None
                         web_lines.append(
                             f"        یک دکمه با رنگ {item.color} در {side_fa} بساز و رویش بنویس «{lbl}»."
                         )
+                elif item.kind == "divider":
+                    c_fa = HEX_TO_FA.get(item.color.lower())
+                    thick_part = f" با ضخامت {fa_num(item.h)} پیکسل" if item.h and item.h != 2 else ""
+                    if c_fa:
+                        web_lines.append(
+                            f"        یک خط {c_fa} جداکننده{thick_part} در {side_fa} قرار بده."
+                        )
+                    else:
+                        web_lines.append(
+                            f"        یک خط جداکننده با رنگ {item.color}{thick_part} در {side_fa} قرار بده."
+                        )
         web_lines.append("")
 
     if web_events:
@@ -231,6 +242,8 @@ def apply_visual_action(file_path: str, action: str, payload: dict):
             item = WebItem(kind="button", text="دکمه جدید", color="#2563eb")
         elif kind == "img":
             item = WebItem(kind="img", src="./hp.webp", w=320, h=320)
+        elif kind == "divider":
+            item = WebItem(kind="divider", h=2, color="#111111")
         else:
             item = WebItem(kind="p", text="متن جدید نوشته شده با استودیوی زبان هادی.")
         getattr(sec, col).append(item)
@@ -257,7 +270,8 @@ def apply_visual_action(file_path: str, action: str, payload: dict):
         if "w" in payload:
             item.w = max(32, int(payload["w"]))
         if "h" in payload:
-            item.h = max(32, int(payload["h"]))
+            min_h = 1 if item.kind == "divider" else 32
+            item.h = max(min_h, int(payload["h"]))
         if "color" in payload:
             item.color = str(payload["color"])
 

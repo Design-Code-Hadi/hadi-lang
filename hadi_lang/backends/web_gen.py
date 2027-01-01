@@ -227,6 +227,13 @@ def _render_item(item, base_dir, out_dir, state_set, event_map, studio_attrs="",
         ev_idx = event_map.get(norm_lbl)
         ev_attr = f' onclick="hadiTrigger({ev_idx})"' if ev_idx is not None else ""
         return f'<button class="hadi-btn" style="background:{item.color};"{ev_attr}{studio_attrs}>{_interpolate_states(item.text, state_set)}</button>'
+    if item.kind == "divider":
+        thick = max(1, min(20, int(item.h or 2)))
+        return (
+            f'<div class="hadi-divider-wrap" style="width:100%;padding:8px 0;"{studio_attrs}>'
+            f'<hr style="border:none;border-top:{thick}px solid {html.escape(item.color)};margin:0;width:100%;">'
+            f'</div>'
+        )
     return ""
 
 def render_body(prog, base_dir, out_dir=None, studio_mode=False, asset_prefix=""):

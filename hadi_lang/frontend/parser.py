@@ -419,6 +419,18 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
             heading_side = side
             last_side = side
             getattr(current_sec, side).append(WebItem(kind="h2", text=text))
+        elif "خط" in n and any(k in n for k in ("جدا", "افقی", "بساز", "قرار", "بکش")):
+            ensure_sec()
+            color = _parse_color(n, "#cbd5e1", any_word=True)
+            m_thick = re.search(r"(?:ضخامت|ارتفاع)\s*(\d+)", n)
+            thick = int(m_thick.group(1)) if m_thick else 2
+            if "ضخیم" in n:
+                thick = 4
+            elif "نازک" in n:
+                thick = 1
+            side = heading_side if ("تیتر" in n or "پاراگراف" in n) else _parse_side(n, last_side)
+            last_side = side
+            getattr(current_sec, side).append(WebItem(kind="divider", h=thick, color=color))
         else:
             raise HadiSyntaxError(file_path, line_no, f"دستور وب «{raw}» شناخته نشد.")
         i += 1
