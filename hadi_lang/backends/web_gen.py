@@ -126,6 +126,17 @@ STUDIO_EDIT_JS = r"""
       document.querySelectorAll('.hadi-selected').forEach(el => el.classList.remove('hadi-selected'));
     }
 
+    function restoreSel(sel) {
+      clearSel();
+      if (!sel || !window.__HADI_EDIT_MODE__) return;
+      let q = '[data-hadi-el="' + sel.el + '"]';
+      if (sel.sec !== null && sel.sec !== undefined) q += '[data-sec="' + sel.sec + '"]';
+      if (sel.col) q += '[data-col="' + sel.col + '"]';
+      if (sel.idx !== null && sel.idx !== undefined) q += '[data-idx="' + sel.idx + '"]';
+      const el = document.querySelector(q);
+      if (el) el.classList.add('hadi-selected');
+    }
+
     document.addEventListener('click', function(e) {
       if (!window.__HADI_EDIT_MODE__) return;
       const target = e.target.closest('[data-hadi-el]');
@@ -144,14 +155,31 @@ STUDIO_EDIT_JS = r"""
       }, '*');
     }, true);
 
-    window.addEventListener('message', function(e) {
+    window.addEventListener('message', async function(e) {
       if (!e.data) return;
       if (e.data.type === 'hadi-set-edit-mode') {
         window.__HADI_EDIT_MODE__ = !!e.data.enabled;
         document.body.classList.toggle('hadi-edit-on', window.__HADI_EDIT_MODE__);
         if (!window.__HADI_EDIT_MODE__) clearSel();
       }
+      if (e.data.type === 'hadi-patch') {
+        const root = document.getElementById('hadi-root');
+        if (!root) return;
+        const saved = typeof hadiReadStates === 'function' ? hadiReadStates() : null;
+        if (e.data.title) document.title = e.data.title;
+        root.innerHTML = e.data.html || '';
+        if (e.data.states) HADI_STATES = e.data.states;
+        if (e.data.strings) HADI_STRINGS = e.data.strings;
+        if (e.data.has_wasm && e.data.wasm_changed && e.data.wasm_url && typeof hadiLoadWasm === 'function') {
+          await hadiLoadWasm(e.data.wasm_url, saved);
+        } else if (typeof hadiSyncUI === 'function') {
+          hadiSyncUI();
+        }
+        restoreSel(e.data.selected);
+      }
     });
+
+    window.parent.postMessage({ type: 'hadi-ready' }, '*');
   </script>
 """
 

@@ -6,7 +6,7 @@ from hadi_lang.backends.web_gen import build_web, serve_dev
 from hadi_lang.backends.server_gen import serve_dev_server, build_shared_host
 from hadi_lang.studio.server import serve_studio
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 
 def help_text():
     print(f"""زبان برنامه‌نویسی هادی — نسخه {VERSION}

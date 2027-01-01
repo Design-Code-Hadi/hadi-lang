@@ -1,10 +1,10 @@
-import os, io, json, time, contextlib
+import os, io, json, contextlib
 from urllib.parse import urlparse, parse_qs, unquote
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from hadi_lang.frontend.parser import parse_file, HadiSyntaxError
 from hadi_lang.runtime.interpreter import run_program
 from hadi_lang.backends.llvm_gen import build_native, build_wasm, build_server_native
-from hadi_lang.backends.web_gen import build_web, render_full_page
+from hadi_lang.backends.web_gen import build_web, render_body, render_full_page
 from hadi_lang.backends.server_gen import build_shared_host
 from hadi_lang.studio.sync import program_to_visual_model, apply_visual_action
 
@@ -55,15 +55,16 @@ STUDIO_HTML = r"""<!DOCTYPE html>
     .mode-group { display:flex; gap:4px; }
     .mode-group button.active { background:var(--blue); border-color:var(--blue); color:#fff; }
     iframe#preview { flex:1; width:100%; border:none; background:#f1f5f9; }
-    .inspector { background:#111c30; color:var(--text); border-top:2px solid var(--blue); padding:10px 12px; max-height:44%; overflow-y:auto; display:none; }
+    .inspector { background:#111c30; color:var(--text); border-top:2px solid var(--blue); padding:10px 12px; max-height:46%; overflow-y:auto; display:none; }
     .inspector.open { display:block; }
     .insp-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-weight:bold; font-size:0.88rem; }
+    .live-badge { font-size:0.72rem; color:#4ade80; font-weight:normal; margin-right:8px; }
     .insp-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:8px; }
     .field { display:flex; flex-direction:column; gap:4px; font-size:0.78rem; color:var(--muted); }
     .field input, .field select { width:100%; }
     .swatches { display:flex; flex-wrap:wrap; gap:5px; margin-top:4px; }
     .swatch { width:24px; height:24px; border-radius:6px; border:2px solid #475569; cursor:pointer; padding:0; }
-    .insp-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+    .insp-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; align-items:center; justify-content:space-between; }
     .console-box { background:#020617; color:#cbd5e1; border-top:1px solid var(--border); padding:10px 12px; font-size:0.82rem; max-height:170px; overflow-y:auto; white-space:pre-wrap; display:none; }
     .console-box.open { display:block; }
     @media (max-width: 860px) {
@@ -78,12 +79,11 @@ STUDIO_HTML = r"""<!DOCTYPE html>
   <header>
     <div class="brand">
       <span>استودیوی زبان هادی</span>
-      <span class="pill">v0.7 دوطرفه</span>
+      <span class="pill">v0.7.1 زنده و آنی</span>
     </div>
     <div class="controls">
       <select id="fileSelect" onchange="loadFile(this.value)"></select>
       <button onclick="createNewFile()">+ فایل جدید</button>
-      <button class="btn-green" onclick="saveCode(true)">ذخیره</button>
       <button class="btn-blue" onclick="runAction('run')">اجرا / تست</button>
       <select id="buildTarget" onchange="if(this.value){runAction(this.value);this.value='';}">
         <option value="">ساخت خروجی...</option>
@@ -114,7 +114,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       <textarea id="editor" spellcheck="false" placeholder="کد طبیعی فارسی .Hadi را اینجا بنویسید..."></textarea>
       <div id="consoleBox" class="console-box"></div>
       <div class="status-bar">
-        <span id="statusText" class="status-ok">آماده همگام‌سازی زنده</span>
+        <span id="statusText" class="status-ok">ذخیره و همگام‌سازی لحظه‌ای فعال است</span>
         <span id="summaryText" style="color:var(--muted);"></span>
       </div>
     </section>
@@ -147,8 +147,16 @@ STUDIO_HTML = r"""<!DOCTYPE html>
     let currentFile = '';
     let visualModel = null;
     let editMode = true;
-    let saveTimer = null;
+    let previewReady = false;
     let lastSelected = null;
+
+    let codeTimer = null;
+    let codeBusy = false;
+    let codePending = false;
+
+    let visualTimer = null;
+    let visualBusy = false;
+    let visualPending = null;
 
     const editor = document.getElementById('editor');
     const preview = document.getElementById('preview');
@@ -186,8 +194,26 @@ STUDIO_HTML = r"""<!DOCTYPE html>
 
     function reloadPreview(ver) {
       if (!currentFile) return;
-      const url = '/studio/preview?file=' + encodeURIComponent(currentFile) + '&edit=' + (editMode ? '1' : '0') + '&v=' + encodeURIComponent(ver || Date.now());
-      preview.src = url;
+      previewReady = false;
+      preview.src = '/studio/preview?file=' + encodeURIComponent(currentFile) + '&edit=' + (editMode ? '1' : '0') + '&v=' + encodeURIComponent(ver || Date.now());
+    }
+
+    function patchOrReloadPreview(data) {
+      if (previewReady && data.has_web && preview.contentWindow) {
+        preview.contentWindow.postMessage({
+          type: 'hadi-patch',
+          title: data.title,
+          html: data.html,
+          states: data.states,
+          strings: data.strings,
+          has_wasm: data.has_wasm,
+          wasm_changed: data.wasm_changed,
+          wasm_url: data.wasm_url,
+          selected: lastSelected
+        }, '*');
+      } else {
+        reloadPreview(data.version);
+      }
     }
 
     async function refreshFileList(selectName) {
@@ -210,6 +236,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
 
     async function loadFile(name) {
       currentFile = name;
+      lastSelected = null;
       inspector.classList.remove('open');
       consoleBox.classList.remove('open');
       const res = await fetch('/api/file?name=' + encodeURIComponent(name));
@@ -218,35 +245,42 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       visualModel = data.visual_model || null;
       summaryText.textContent = data.summary || '';
       if (data.ok) {
-        setStatus('فایل ' + name + ' بارگذاری شد.', false);
+        setStatus('ذخیره لحظه‌ای آماده است (' + name + ')', false);
       } else {
         setStatus(data.error || 'خطا در تحلیل فایل', true);
       }
       reloadPreview(data.version);
     }
 
-    async function saveCode(manual) {
+    async function saveCodeNow() {
       if (!currentFile) return;
-      setStatus('در حال همگام‌سازی...', false);
-      const res = await fetch('/api/save', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ file: currentFile, content: editor.value })
-      });
-      const data = await res.json();
-      summaryText.textContent = data.summary || '';
-      if (data.ok) {
-        visualModel = data.visual_model;
-        setStatus(manual ? 'ذخیره و کامپایل انجام شد.' : 'پیش‌نمایش زنده همگام شد.', false);
-        reloadPreview(data.version);
-      } else {
-        setStatus(data.error, true);
+      if (codeBusy) { codePending = true; return; }
+      codeBusy = true;
+      codePending = false;
+      try {
+        const res = await fetch('/api/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file: currentFile, content: editor.value })
+        });
+        const data = await res.json();
+        summaryText.textContent = data.summary || '';
+        if (data.ok) {
+          visualModel = data.visual_model;
+          setStatus('در لحظه ذخیره و اعمال شد', false);
+          patchOrReloadPreview(data);
+        } else {
+          setStatus(data.error, true);
+        }
+      } finally {
+        codeBusy = false;
+        if (codePending) saveCodeNow();
       }
     }
 
     editor.addEventListener('input', () => {
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => saveCode(false), 550);
+      clearTimeout(codeTimer);
+      codeTimer = setTimeout(saveCodeNow, 150);
     });
 
     editor.addEventListener('keydown', (e) => {
@@ -255,10 +289,8 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         const s = editor.selectionStart, end = editor.selectionEnd;
         editor.value = editor.value.substring(0, s) + '    ' + editor.value.substring(end);
         editor.selectionStart = editor.selectionEnd = s + 4;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        saveCode(true);
+        clearTimeout(codeTimer);
+        codeTimer = setTimeout(saveCodeNow, 120);
       }
     });
 
@@ -276,7 +308,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       const pos = editor.selectionStart || editor.value.length;
       editor.value = editor.value.slice(0, pos) + snip + editor.value.slice(pos);
       editor.focus();
-      saveCode(false);
+      saveCodeNow();
     }
 
     async function createNewFile() {
@@ -297,7 +329,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
 
     async function runAction(mode) {
       if (!currentFile) return;
-      await saveCode(false);
+      await saveCodeNow();
       showConsole('در حال اجرا...');
       const res = await fetch('/api/run', {
         method: 'POST',
@@ -309,22 +341,42 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       if (window.innerWidth <= 860) switchTab('code');
     }
 
-    async function sendVisualEdit(action, payload) {
-      setStatus('در حال همگام‌سازی بصری به کد فارسی...', false);
-      const res = await fetch('/api/visual_edit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ file: currentFile, action, payload })
-      });
-      const data = await res.json();
-      if (data.ok) {
-        editor.value = data.content;
-        visualModel = data.visual_model;
-        setStatus('کد فارسی .Hadi به‌صورت خودکار به‌روز شد!', false);
-        reloadPreview(data.version);
-      } else {
-        setStatus(data.error || 'خطا در همگام‌سازی بصری', true);
+    async function sendVisualEdit(action, payload, afterCb) {
+      if (visualBusy) {
+        visualPending = { action, payload, afterCb };
+        return;
       }
+      visualBusy = true;
+      visualPending = null;
+      try {
+        const res = await fetch('/api/visual_edit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file: currentFile, action, payload })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          editor.value = data.content;
+          visualModel = data.visual_model;
+          if (afterCb) afterCb(data);
+          setStatus('تغییر بصری در لحظه در کد فارسی ثبت شد', false);
+          patchOrReloadPreview(data);
+        } else {
+          setStatus(data.error || 'خطا در همگام‌سازی بصری', true);
+        }
+      } finally {
+        visualBusy = false;
+        if (visualPending) {
+          const nxt = visualPending;
+          visualPending = null;
+          sendVisualEdit(nxt.action, nxt.payload, nxt.afterCb);
+        }
+      }
+    }
+
+    function queueVisual(fn, delay) {
+      clearTimeout(visualTimer);
+      visualTimer = setTimeout(fn, delay || 80);
     }
 
     function visualAddSection() {
@@ -338,7 +390,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         secOpts += '<option value="' + i + '">بخش ' + (i + 1) + '</option>';
       }
       inspector.innerHTML =
-        '<div class="insp-head"><span>افزودن عنصر بصری جدید (تولید خودکار کد فارسی)</span>' +
+        '<div class="insp-head"><span>افزودن عنصر بصری جدید</span>' +
         '<button onclick="inspector.classList.remove(\'open\')">بستن</button></div>' +
         '<div class="insp-grid">' +
         '<div class="field"><label>نوع عنصر</label><select id="qaKind">' +
@@ -348,7 +400,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         '<option value="right">سمت راست</option><option value="center">وسط</option><option value="left" selected>سمت چپ</option></select></div>' +
         '<div class="field"><label>در کدام بخش؟</label><select id="qaSec">' + secOpts + '</select></div>' +
         '</div><div class="insp-actions">' +
-        '<button class="btn-green" onclick="doQuickAdd()">افزودن به صفحه و کد فارسی</button></div>';
+        '<button class="btn-green" onclick="doQuickAdd()">افزودن فوری</button></div>';
       inspector.classList.add('open');
     }
 
@@ -361,10 +413,17 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       inspector.classList.remove('open');
     }
 
-    function swatchButtons(inputId) {
+    function pickColor(inputId, hex, triggerName, arg) {
+      const inp = document.getElementById(inputId);
+      if (inp) inp.value = hex;
+      if (triggerName === 'sec') liveSection(arg);
+      if (triggerName === 'item') liveItem();
+    }
+
+    function swatchButtons(inputId, triggerName, arg) {
       return '<div class="swatches">' + PERSIAN_COLORS.map(c =>
         '<button type="button" class="swatch" title="' + c.fa + '" style="background:' + c.hex + '" ' +
-        'onclick="document.getElementById(\'' + inputId + '\').value=\'' + c.hex + '\'"></button>'
+        'onclick="pickColor(\'' + inputId + '\',\'' + c.hex + '\',\'' + triggerName + '\',' + (arg === undefined ? 'null' : arg) + ')"></button>'
       ).join('') + '</div>';
     }
 
@@ -378,9 +437,10 @@ STUDIO_HTML = r"""<!DOCTYPE html>
 
       if (sel.el === 'title') {
         inspector.innerHTML =
-          '<div class="insp-head"><span>ویرایش عنوان اصلی صفحه</span><button onclick="inspector.classList.remove(\'open\')">بستن</button></div>' +
-          '<div class="field"><label>متن عنوان</label><input id="fTitle" value="' + escAttr(visualModel.page_title) + '"></div>' +
-          '<div class="insp-actions"><button class="btn-green" onclick="applyTitle()">اعمال در صفحه و کد فارسی</button></div>';
+          '<div class="insp-head"><div>ویرایش عنوان اصلی <span class="live-badge">● تغییر لحظه‌ای فعال</span></div>' +
+          '<button onclick="inspector.classList.remove(\'open\')">بستن</button></div>' +
+          '<div class="field"><label>متن عنوان (هم‌زمان در صفحه و کد فارسی تغییر می‌کند)</label>' +
+          '<input id="fTitle" value="' + escAttr(visualModel.page_title) + '" oninput="queueVisual(liveTitle, 70)"></div>';
         inspector.classList.add('open');
         return;
       }
@@ -389,13 +449,13 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         const sec = visualModel.sections[sel.sec];
         if (!sec) return;
         inspector.innerHTML =
-          '<div class="insp-head"><span>ویرایش بخش شماره ' + (sel.sec + 1) + '</span><button onclick="inspector.classList.remove(\'open\')">بستن</button></div>' +
+          '<div class="insp-head"><div>ویرایش بخش ' + (sel.sec + 1) + ' <span class="live-badge">● تغییر لحظه‌ای فعال</span></div>' +
+          '<button onclick="inspector.classList.remove(\'open\')">بستن</button></div>' +
           '<div class="insp-grid">' +
-          '<div class="field"><label>عرض (پیکسل)</label><input id="fW" type="number" value="' + sec.w + '"></div>' +
-          '<div class="field"><label>ارتفاع (پیکسل)</label><input id="fH" type="number" value="' + sec.h + '"></div>' +
-          '<div class="field"><label>رنگ پس‌زمینه (بک گراند)</label><input id="fBg" type="color" value="' + escAttr(sec.bg) + '">' + swatchButtons('fBg') + '</div>' +
-          '</div><div class="insp-actions">' +
-          '<button class="btn-green" onclick="applySection(' + sel.sec + ')">اعمال تغییر در کد فارسی</button>' +
+          '<div class="field"><label>عرض (پیکسل)</label><input id="fW" type="number" value="' + sec.w + '" oninput="queueVisual(() => liveSection(' + sel.sec + '), 80)"></div>' +
+          '<div class="field"><label>ارتفاع (پیکسل)</label><input id="fH" type="number" value="' + sec.h + '" oninput="queueVisual(() => liveSection(' + sel.sec + '), 80)"></div>' +
+          '<div class="field"><label>رنگ پس‌زمینه (بک گراند)</label><input id="fBg" type="color" value="' + escAttr(sec.bg) + '" oninput="queueVisual(() => liveSection(' + sel.sec + '), 50)">' + swatchButtons('fBg', 'sec', sel.sec) + '</div>' +
+          '</div><div class="insp-actions"><span class="live-badge">بدون نیاز به دکمه ذخیره</span>' +
           '<button class="btn-red" onclick="deleteSection(' + sel.sec + ')">حذف بخش</button></div>';
         inspector.classList.add('open');
         return;
@@ -409,72 +469,96 @@ STUDIO_HTML = r"""<!DOCTYPE html>
 
         let fields = '';
         if (item.kind === 'img') {
-          fields += '<div class="field"><label>مسیر تصویر</label><input id="fSrc" dir="ltr" value="' + escAttr(item.src) + '"></div>';
-          fields += '<div class="field"><label>عرض</label><input id="fIW" type="number" value="' + item.w + '"></div>';
-          fields += '<div class="field"><label>ارتفاع</label><input id="fIH" type="number" value="' + item.h + '"></div>';
+          fields += '<div class="field"><label>مسیر تصویر</label><input id="fSrc" dir="ltr" value="' + escAttr(item.src) + '" oninput="queueVisual(liveItem, 100)"></div>';
+          fields += '<div class="field"><label>عرض</label><input id="fIW" type="number" value="' + item.w + '" oninput="queueVisual(liveItem, 80)"></div>';
+          fields += '<div class="field"><label>ارتفاع</label><input id="fIH" type="number" value="' + item.h + '" oninput="queueVisual(liveItem, 80)"></div>';
         } else {
-          fields += '<div class="field"><label>متن ' + kindFa + '</label><input id="fText" value="' + escAttr(item.text) + '"></div>';
+          fields += '<div class="field"><label>متن ' + kindFa + '</label><input id="fText" value="' + escAttr(item.text) + '" oninput="queueVisual(liveItem, 70)"></div>';
         }
         if (item.kind === 'button') {
-          fields += '<div class="field"><label>رنگ دکمه</label><input id="fColor" type="color" value="' + escAttr(item.color) + '">' + swatchButtons('fColor') + '</div>';
+          fields += '<div class="field"><label>رنگ دکمه</label><input id="fColor" type="color" value="' + escAttr(item.color) + '" oninput="queueVisual(liveItem, 50)">' + swatchButtons('fColor', 'item') + '</div>';
         }
-        fields += '<div class="field"><label>مکان در بخش</label><select id="fCol">' +
+        fields += '<div class="field"><label>مکان در بخش</label><select id="fCol" onchange="liveItem()">' +
           '<option value="right"' + (sel.col === 'right' ? ' selected' : '') + '>سمت راست</option>' +
           '<option value="center"' + (sel.col === 'center' ? ' selected' : '') + '>وسط</option>' +
           '<option value="left"' + (sel.col === 'left' ? ' selected' : '') + '>سمت چپ</option></select></div>';
 
         inspector.innerHTML =
-          '<div class="insp-head"><span>ویرایش ' + kindFa + '</span><button onclick="inspector.classList.remove(\'open\')">بستن</button></div>' +
+          '<div class="insp-head"><div>ویرایش ' + kindFa + ' <span class="live-badge">● تغییر لحظه‌ای فعال</span></div>' +
+          '<button onclick="inspector.classList.remove(\'open\')">بستن</button></div>' +
           '<div class="insp-grid">' + fields + '</div>' +
-          '<div class="insp-actions">' +
-          '<button class="btn-green" onclick="applyItem()">اعمال در صفحه و کد فارسی</button>' +
+          '<div class="insp-actions"><span class="live-badge">تغییرات در لحظه داخل کد فارسی ثبت می‌شوند</span>' +
           '<button class="btn-red" onclick="deleteItem()">حذف ' + kindFa + '</button></div>';
         inspector.classList.add('open');
       }
     }
 
-    function applyTitle() {
-      sendVisualEdit('update_title', { title: document.getElementById('fTitle').value });
+    function liveTitle() {
+      const el = document.getElementById('fTitle');
+      if (!el) return;
+      sendVisualEdit('update_title', { title: el.value });
     }
-    function applySection(secIdx) {
-      sendVisualEdit('update_section', {
-        sec: secIdx,
-        w: Number(document.getElementById('fW').value),
-        h: Number(document.getElementById('fH').value),
-        bg: document.getElementById('fBg').value
-      });
+
+    function liveSection(secIdx) {
+      const wEl = document.getElementById('fW');
+      const hEl = document.getElementById('fH');
+      const bgEl = document.getElementById('fBg');
+      if (!wEl || !hEl || !bgEl) return;
+      const w = Number(wEl.value), h = Number(hEl.value);
+      if (w < 80 || h < 60) return;
+      sendVisualEdit('update_section', { sec: secIdx, w, h, bg: bgEl.value });
     }
+
     function deleteSection(secIdx) {
       if (!confirm('این بخش از صفحه و کد فارسی حذف شود؟')) return;
+      lastSelected = null;
       inspector.classList.remove('open');
       sendVisualEdit('delete_section', { sec: secIdx });
     }
-    function applyItem() {
-      if (!lastSelected) return;
+
+    function liveItem() {
+      if (!lastSelected || lastSelected.el !== 'item') return;
+      const prevCol = lastSelected.col;
+      const colEl = document.getElementById('fCol');
+      if (!colEl) return;
+      const newCol = colEl.value;
       const payload = {
         sec: lastSelected.sec,
-        col: lastSelected.col,
+        col: prevCol,
         idx: lastSelected.idx,
-        new_col: document.getElementById('fCol').value
+        new_col: newCol
       };
       if (document.getElementById('fText')) payload.text = document.getElementById('fText').value;
       if (document.getElementById('fColor')) payload.color = document.getElementById('fColor').value;
       if (document.getElementById('fSrc')) payload.src = document.getElementById('fSrc').value;
-      if (document.getElementById('fIW')) payload.w = Number(document.getElementById('fIW').value);
-      if (document.getElementById('fIH')) payload.h = Number(document.getElementById('fIH').value);
-      sendVisualEdit('update_item', payload);
-      inspector.classList.remove('open');
-    }
-    function deleteItem() {
-      if (!lastSelected) return;
-      inspector.classList.remove('open');
-      sendVisualEdit('delete_item', {
-        sec: lastSelected.sec, col: lastSelected.col, idx: lastSelected.idx
+      if (document.getElementById('fIW')) {
+        const iw = Number(document.getElementById('fIW').value);
+        if (iw >= 32) payload.w = iw;
+      }
+      if (document.getElementById('fIH')) {
+        const ih = Number(document.getElementById('fIH').value);
+        if (ih >= 32) payload.h = ih;
+      }
+      sendVisualEdit('update_item', payload, (data) => {
+        if (newCol !== prevCol && data.visual_model && data.visual_model.sections[lastSelected.sec]) {
+          lastSelected.col = newCol;
+          lastSelected.idx = Math.max(0, data.visual_model.sections[lastSelected.sec][newCol].length - 1);
+        }
       });
     }
 
+    function deleteItem() {
+      if (!lastSelected) return;
+      const target = { sec: lastSelected.sec, col: lastSelected.col, idx: lastSelected.idx };
+      lastSelected = null;
+      inspector.classList.remove('open');
+      sendVisualEdit('delete_item', target);
+    }
+
     window.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'hadi-select') openInspector(e.data);
+      if (!e.data) return;
+      if (e.data.type === 'hadi-ready') previewReady = true;
+      if (e.data.type === 'hadi-select') openInspector(e.data);
     });
 
     refreshFileList();
@@ -501,6 +585,9 @@ def _summary_of(prog):
     srv_r = len(prog.server.routes) if prog.server else 0
     return f"توابع: {len(prog.functions)} | حالت‌ها: {len(prog.web_states)} | بخش‌های وب: {len(prog.web_sections)} | سرور: {srv_r}"
 
+def _wasm_signature(prog):
+    return repr((prog.functions, prog.web_states, prog.web_events))
+
 def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000):
     root_dir = os.path.abspath(root_dir)
     build_dir = os.path.join(root_dir, "build")
@@ -510,12 +597,37 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
     def prepare_web_artifacts(fpath: str):
         prog = parse_file(fpath)
         has_wasm = bool(prog.web_states or prog.web_events)
-        states, strings = [], []
         wasm_file = os.path.join(build_dir, "studio_app.wasm")
-        if has_wasm:
-            _, _, states, strings = build_wasm(prog, wasm_file, work_dir=build_dir)
-        wasm_cache[fpath] = {"prog": prog, "states": states, "strings": strings, "wasm": wasm_file if has_wasm else None}
-        return prog, states, strings
+        prev = wasm_cache.get(fpath)
+
+        if not has_wasm:
+            wasm_cache[fpath] = {"prog": prog, "states": [], "strings": [], "wasm": None, "sig": None}
+            return prog, [], [], False
+
+        sig = _wasm_signature(prog)
+        if prev and prev.get("sig") == sig and prev.get("wasm") and os.path.isfile(prev["wasm"]):
+            prev["prog"] = prog
+            return prog, prev["states"], prev["strings"], False
+
+        _, _, states, strings = build_wasm(prog, wasm_file, work_dir=build_dir)
+        wasm_cache[fpath] = {"prog": prog, "states": states, "strings": strings, "wasm": wasm_file, "sig": sig}
+        return prog, states, strings, True
+
+    def build_patch_payload(fpath: str, prog, states, strings, wasm_changed: bool, ver):
+        name = os.path.basename(fpath)
+        has_web = bool(prog.web_sections or prog.web_states)
+        has_wasm = bool(prog.web_states or prog.web_events)
+        return {
+            "has_web": has_web,
+            "title": prog.page_title,
+            "html": render_body(prog, root_dir, studio_mode=True, asset_prefix="/assets/") if has_web else "",
+            "states": states,
+            "strings": strings,
+            "has_wasm": has_wasm,
+            "wasm_changed": wasm_changed,
+            "wasm_url": f"/studio/wasm?file={name}&v={ver}" if has_wasm else "",
+            "version": ver,
+        }
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -560,7 +672,7 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
                     content = open(fpath, encoding="utf-8").read()
                     ver = os.path.getmtime(fpath)
                     try:
-                        prog, _, _ = prepare_web_artifacts(fpath)
+                        prog, _, _, _ = prepare_web_artifacts(fpath)
                         self._send_json({
                             "ok": True, "name": os.path.basename(fpath), "content": content,
                             "summary": _summary_of(prog), "visual_model": program_to_visual_model(prog),
@@ -577,14 +689,14 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
                 edit_flag = qs.get("edit", ["1"])[0] == "1"
                 try:
                     fpath = _safe_file_path(root_dir, name)
-                    prog, states, strings = prepare_web_artifacts(fpath)
+                    prog, states, strings, _ = prepare_web_artifacts(fpath)
                     if not prog.web_sections and not prog.web_states:
                         msg_html = (
                             '<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="UTF-8">'
                             '<style>body{font-family:Tahoma,sans-serif;background:#f1f5f9;color:#334155;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center;padding:20px}'
                             '.box{background:#fff;padding:24px;border-radius:16px;box-shadow:0 10px 24px rgba(0,0,0,.08);max-width:420px;line-height:1.9}</style></head>'
                             '<body><div class="box"><h3>این فایل فاقد «بخش وب:» است</h3>'
-                            '<p>برای اجرای منطق یا سرور این فایل از دکمه <b>«اجرا / تست»</b> یا منوی <b>«ساخت خروجی»</b> در بالا استفاده کنید، یا روی <b>«+ بخش جدید»</b> بزنید تا رابط وب اضافه شود.</p></div></body></html>'
+                            '<p>برای اجرای منطق یا سرور این فایل از دکمه <b>«اجرا / تست»</b> یا منوی <b>«ساخت خروجی»</b> استفاده کنید، یا روی <b>«+ بخش جدید»</b> بزنید.</p></div></body></html>'
                         )
                         self._send(200, "text/html; charset=utf-8", msg_html.encode("utf-8"))
                         return
@@ -644,11 +756,14 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
                     with open(fpath, "w", encoding="utf-8") as f:
                         f.write(data.get("content", ""))
                     ver = os.path.getmtime(fpath)
-                    prog, _, _ = prepare_web_artifacts(fpath)
-                    self._send_json({
-                        "ok": True, "summary": _summary_of(prog),
-                        "visual_model": program_to_visual_model(prog), "version": ver
-                    })
+                    prog, states, strings, wasm_changed = prepare_web_artifacts(fpath)
+                    resp = {
+                        "ok": True,
+                        "summary": _summary_of(prog),
+                        "visual_model": program_to_visual_model(prog),
+                    }
+                    resp.update(build_patch_payload(fpath, prog, states, strings, wasm_changed, ver))
+                    self._send_json(resp)
                 except (HadiSyntaxError, RuntimeError, Exception) as e:
                     self._send_json({"ok": False, "error": str(e)})
                 return
@@ -670,7 +785,7 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
                             "        یک تیتر در سمت راست بنویس:\n"
                             "            خوش آمدید به زبان هادی\n"
                             "        یک پاراگراف در سمت راست بنویس:\n"
-                            "            روی هر بخش کلیک کنید تا بصری ویرایش شود.\n"
+                            "            روی هر بخش کلیک کنید تا زنده و لحظه‌ای ویرایش شود.\n"
                         )
                         with open(fpath, "w", encoding="utf-8") as f:
                             f.write(starter)
@@ -683,12 +798,15 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
                 try:
                     fpath = _safe_file_path(root_dir, data.get("file", ""))
                     new_code, _ = apply_visual_action(fpath, data.get("action", ""), data.get("payload", {}))
-                    prog, _, _ = prepare_web_artifacts(fpath)
+                    prog, states, strings, wasm_changed = prepare_web_artifacts(fpath)
                     ver = os.path.getmtime(fpath)
-                    self._send_json({
-                        "ok": True, "content": new_code,
-                        "visual_model": program_to_visual_model(prog), "version": ver
-                    })
+                    resp = {
+                        "ok": True,
+                        "content": new_code,
+                        "visual_model": program_to_visual_model(prog),
+                    }
+                    resp.update(build_patch_payload(fpath, prog, states, strings, wasm_changed, ver))
+                    self._send_json(resp)
                 except Exception as e:
                     self._send_json({"ok": False, "error": str(e)})
                 return
@@ -705,9 +823,9 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
                                 run_program(prog)
                             out = buf.getvalue() or "برنامه بدون خروجی متنی اجرا شد."
                         elif prog.server:
-                            out = f"بخش سرور سالم است (پورت {prog.server.port}، مسیرها: {len(prog.server.routes)}، آپلود: {len(prog.server.upload_rules)}).\nبرای ساخت سرور از منوی «ساخت خروجی» گزینه VPS یا هاست اشتراکی را بزنید."
+                            out = f"بخش سرور سالم است (پورت {prog.server.port}، مسیرها: {len(prog.server.routes)}، آپلود: {len(prog.server.upload_rules)})."
                         else:
-                            out = "بخش وب در پنل «پیش‌نمایش و ویرایش بصری» به صورت زنده فعال است."
+                            out = "بخش وب در پنل پیش‌نمایش به صورت زنده فعال است."
                     elif mode == "build_web":
                         h, ll, w = build_web(prog, fpath, out_dir=os.path.join(root_dir, "dist"))
                         out = f"خروجی وب ساخته شد:\n- {h}" + (f"\n- {w} ({os.path.getsize(w)} بایت)" if w else "")
@@ -730,7 +848,7 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
             self._send_json({"ok": False, "error": "مسیر نامعتبر"}, code=404)
 
     print("==========================================")
-    print(f"استودیوی زبان هادی (Hadi Studio v0.7) روی http://localhost:{port} روشن شد!")
+    print(f"استودیوی زبان هادی (Hadi Studio v0.7.1 — تغییر لحظه‌ای) روی http://localhost:{port} روشن شد!")
     print("مرورگر گوشی را باز کن و آدرس بالا را وارد کن.")
     print("برای توقف: Ctrl + C")
     print("==========================================")
