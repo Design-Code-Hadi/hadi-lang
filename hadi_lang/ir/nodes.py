@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import List, Union
+from typing import List, Optional, Union
 
 @dataclass
 class Num:
@@ -103,6 +103,29 @@ class WebSection:
     left: List[WebItem] = field(default_factory=list)
 
 @dataclass
+class ServerRoute:
+    path: str
+    response_text: str
+    is_json: bool = False
+    line: int = 0
+
+@dataclass
+class UploadRule:
+    path: str = "/آپلود"
+    convert_to_webp: bool = False
+    quality: int = 85
+    replace_original: bool = True
+    only_if_not_webp: bool = True
+    response_text: str = "تصویر با موفقیت پردازش و ذخیره شد."
+    line: int = 0
+
+@dataclass
+class ServerSpec:
+    port: int = 8000
+    routes: List[ServerRoute] = field(default_factory=list)
+    upload_rules: List[UploadRule] = field(default_factory=list)
+
+@dataclass
 class HadiProgram:
     functions: List[FuncDef] = field(default_factory=list)
     logic: List[Stmt] = field(default_factory=list)
@@ -110,3 +133,4 @@ class HadiProgram:
     web_sections: List[WebSection] = field(default_factory=list)
     web_states: List[WebState] = field(default_factory=list)
     web_events: List[WebEvent] = field(default_factory=list)
+    server: Optional[ServerSpec] = None

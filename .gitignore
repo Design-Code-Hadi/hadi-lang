@@ -1,8 +1,9 @@
-dist/
-build/
-__pycache__/
-*.pyc
 *.ll
 *.o
+*.pyc
 *.wasm
+__pycache__/
 app
+build/
+dist/
+uploads/

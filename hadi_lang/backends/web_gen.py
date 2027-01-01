@@ -211,7 +211,7 @@ def render_full_page(prog, base_dir, state_names, web_strings, wasm_url, out_dir
 </head>
 <body>
   <div id="hadi-root">{body_html}</div>
-  <footer class="hadi-badge">زبان برنامه‌نویسی هادی — نسخه 0.5{wasm_badge}</footer>{runtime_js}{hot_js}
+  <footer class="hadi-badge">زبان برنامه‌نویسی هادی — نسخه 0.6{wasm_badge}</footer>{runtime_js}{hot_js}
 </body>
 </html>"""
 
@@ -321,4 +321,10 @@ def serve_dev(src_path, port=8080):
     print(f"سرور زنده هادی (Hot Reload + WebAssembly) روی http://localhost:{port} روشن شد.")
     print("هر تغییری در فایل .Hadi ذخیره کنی، بدون پریدن وضعیت سبد خرید در لحظه اعمال می‌شود.")
     print("برای توقف: Ctrl + C")
-    _ReusableServer(("0.0.0.0", port), Handler).serve_forever()
+    httpd = _ReusableServer(("0.0.0.0", port), Handler)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nسرور زنده وب هادی با موفقیت متوقف شد.")
+    finally:
+        httpd.server_close()

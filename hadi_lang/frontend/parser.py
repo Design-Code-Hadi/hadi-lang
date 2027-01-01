@@ -3,7 +3,8 @@ from hadi_lang.frontend.normalizer import normalize_line, clean_var_name
 from hadi_lang.ir.nodes import (
     HadiProgram, FuncDef, Assign, PrintExpr, PrintStr, ReturnStmt,
     IfStmt, RepeatStmt, WhileStmt, Num, Var, BinOp, Call,
-    WebSection, WebItem, WebState, WebEvent
+    WebSection, WebItem, WebState, WebEvent,
+    ServerSpec, ServerRoute, UploadRule
 )
 
 COLORS = {
@@ -346,7 +347,6 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
         line_no, indent, raw = web_lines[i]
         n = normalize_line(raw)
 
-        # حالت واکنش‌گرا
         if n.startswith("حالت "):
             rest = n[len("حالت "):].rstrip(".،").strip()
             m1 = re.match(r"^(.+?)\s+را\s+(.+?)\s+(?:در نظر بگیر|بگذار|قرار بده)$", rest)
@@ -367,7 +367,6 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
             i += 1
             continue
 
-        # رویداد کلیک روی دکمه
         m_click = re.match(
             r'^(?:اگر|هر\s*وقت|وقتی)\s+روی\s+(?:این\s+)?دکمه\s*[«"]([^»"]+)[»"]\s+کلیک\s+شد\s*:$',
             n,
@@ -423,6 +422,92 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
             raise HadiSyntaxError(file_path, line_no, f"دستور وب «{raw}» شناخته نشد.")
         i += 1
 
+def _extract_quoted(raw: str):
+    m = re.search(r'[«"]([^»"]+)[»"]', raw)
+    return m.group(1) if m else None
+
+def _apply_upload_clause(rule: UploadRule, raw: str, n: str):
+    low = n.lower()
+    if "غیر از webp" in low or "به غیر از webp" in low or "مخالف webp" in low:
+        rule.only_if_not_webp = True
+    if "webp" in low and ("تبدیل" in n or "بکن" in n):
+        rule.convert_to_webp = True
+    mq = re.search(r"کیفیت\s*(\d+)", n)
+    if mq:
+        rule.quality = max(1, min(100, int(mq.group(1))))
+    if "جایگزین" in n:
+        rule.replace_original = True
+    if "پاسخ" in n or "بفرست" in n:
+        txt = _extract_quoted(raw)
+        if txt:
+            rule.response_text = txt
+
+def _parse_server_lines(srv_lines, prog: HadiProgram, file_path: str):
+    if prog.server is None:
+        prog.server = ServerSpec()
+    srv = prog.server
+
+    i = 0
+    while i < len(srv_lines):
+        line_no, indent, raw = srv_lines[i]
+        n = normalize_line(raw)
+
+        if "پورت" in n:
+            mp = re.search(r"پورت\s*(\d+)", n)
+            if mp:
+                srv.port = int(mp.group(1))
+                i += 1
+                continue
+
+        # مسیر HTTP
+        m_route = re.match(
+            r'^(?:وقتی|اگر|هر\s*گاه)\s+کاربری?\s+وارد\s+آدرس\s*[«"]([^»"]+)[»"]\s+شد\s*:$',
+            n,
+        )
+        if m_route:
+            rpath = m_route.group(1).strip()
+            if not rpath.startswith("/"):
+                rpath = "/" + rpath
+            resp_text = ""
+            is_json = False
+            j = i + 1
+            while j < len(srv_lines) and srv_lines[j][1] > indent:
+                braw = srv_lines[j][2]
+                bn = normalize_line(braw)
+                if "جیسون" in bn or "json" in bn.lower():
+                    is_json = True
+                q = _extract_quoted(braw)
+                if q is not None:
+                    resp_text = q
+                j += 1
+            srv.routes.append(ServerRoute(path=rpath, response_text=resp_text, is_json=is_json, line=line_no))
+            i = j
+            continue
+
+        # دریافت فایل تصویری (هم بلوکی و هم تک‌خطی کاملاً طبیعی)
+        if "فایل تصویری" in n and ("گرفتی" in n or "دریافت" in n or "آپلود" in n):
+            m_up_path = re.search(r'آدرس\s*[«"]([^»"]+)[»"]', raw)
+            up_path = m_up_path.group(1).strip() if m_up_path else "/آپلود"
+            if not up_path.startswith("/"):
+                up_path = "/" + up_path
+            rule = UploadRule(path=up_path, line=line_no)
+            _apply_upload_clause(rule, raw, n)
+            j = i + 1
+            while j < len(srv_lines) and srv_lines[j][1] > indent:
+                braw = srv_lines[j][2]
+                bn = normalize_line(braw)
+                _apply_upload_clause(rule, braw, bn)
+                j += 1
+            srv.upload_rules.append(rule)
+            i = j
+            continue
+
+        raise HadiSyntaxError(
+            file_path, line_no,
+            f"دستور سرور «{raw}» شناخته نشد.",
+            "مثال: «سرور را روی پورت ۸۰۰۰ روشن کن.» یا «هر گاه از کاربر فایل تصویری گرفتی:»"
+        )
+
 def parse_file(file_path: str) -> HadiProgram:
     raw_lines = open(file_path, encoding="utf-8").read().splitlines()
     prog = HadiProgram()
@@ -444,6 +529,12 @@ def parse_file(file_path: str) -> HadiProgram:
                 cur_items = []
             cur_mode = "web"
             continue
+        if indent == 0 and n.startswith("بخش سرور"):
+            if cur_items:
+                sections.append((cur_mode, cur_items))
+                cur_items = []
+            cur_mode = "server"
+            continue
         if indent == 0 and (n.startswith("بخش مشترک") or n.startswith("بخش منطق")):
             if cur_items:
                 sections.append((cur_mode, cur_items))
@@ -460,6 +551,8 @@ def parse_file(file_path: str) -> HadiProgram:
     for mode, items in sections:
         if mode == "web":
             _parse_web_lines(items, prog, file_path)
+        elif mode == "server":
+            _parse_server_lines(items, prog, file_path)
         else:
             stmts, _ = _parse_logic_block(items, 0, items[0][1], state, prog, file_path, allow_func=True)
             prog.logic.extend(stmts)

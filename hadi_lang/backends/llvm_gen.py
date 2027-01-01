@@ -300,3 +300,59 @@ def build_wasm(prog: HadiProgram, wasm_out_path: str, work_dir: str = "build"):
         check=True,
     )
     return ll_path, wasm_out_path, state_names, em.web_strings
+
+def build_server_native(prog: HadiProgram, out_dir: str = "build"):
+    if prog.server is None:
+        raise RuntimeError("هیچ «بخش سرور:» در این فایل تعریف نشده است!")
+    os.makedirs(out_dir, exist_ok=True)
+    srv = prog.server
+
+    globals_ir = [
+        'declare void @hadi_srv_init(i32)',
+        'declare void @hadi_srv_add_route(ptr, ptr, i32)',
+        'declare void @hadi_srv_set_upload(ptr, i32, i32, i32, i32, ptr)',
+        'declare i32 @hadi_srv_start()',
+    ]
+    str_cache = {}
+
+    def intern(text: str):
+        if text not in str_cache:
+            sid = f"@.s.{len(str_cache) + 1}"
+            lit, length = _llvm_cstr(text)
+            globals_ir.append(f"{sid} = private unnamed_addr constant [{length} x i8] {lit}")
+            str_cache[text] = sid
+        return str_cache[text]
+
+    body = [
+        "define i32 @main() {",
+        "entry:",
+        f"  call void @hadi_srv_init(i32 {srv.port})",
+    ]
+
+    for r in srv.routes:
+        p_sym = intern(r.path)
+        b_sym = intern(r.response_text)
+        body.append(f"  call void @hadi_srv_add_route(ptr {p_sym}, ptr {b_sym}, i32 {1 if r.is_json else 0})")
+
+    if srv.upload_rules:
+        u = srv.upload_rules[0]
+        up_sym = intern(u.path)
+        resp_sym = intern(u.response_text)
+        body.append(
+            f"  call void @hadi_srv_set_upload(ptr {up_sym}, "
+            f"i32 {1 if u.convert_to_webp else 0}, i32 {u.quality}, "
+            f"i32 {1 if u.replace_original else 0}, i32 {1 if u.only_if_not_webp else 0}, ptr {resp_sym})"
+        )
+
+    body.append("  %rc = call i32 @hadi_srv_start()")
+    body.append("  ret i32 %rc")
+    body.append("}")
+
+    ll_path = os.path.join(out_dir, "server.ll")
+    bin_path = os.path.join(out_dir, "hadi_server")
+    with open(ll_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(globals_ir) + "\n\n" + "\n".join(body) + "\n")
+
+    rt_c = os.path.join(os.path.dirname(os.path.dirname(__file__)), "runtime", "hadi_server_rt.c")
+    subprocess.run(["clang", "-O2", "-Wno-override-module", ll_path, rt_c, "-o", bin_path], check=True)
+    return ll_path, bin_path
