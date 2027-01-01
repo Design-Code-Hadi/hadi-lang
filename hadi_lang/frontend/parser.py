@@ -153,7 +153,12 @@ def _parse_expr(text, last_subject, file_path, line_no):
 
 def _parse_dims(line: str, dw: int, dh: int):
     m = re.search(r"ابعاد\s*(\d+)\s*در\s*(\d+)", line)
-    return (int(m.group(1)), int(m.group(2))) if m else (dw, dh)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    mw = re.search(r"عرض\s*(\d+)", line)
+    if mw:
+        return int(mw.group(1)), 0
+    return dw, dh
 
 def _parse_color(line: str, default: str = "#ffffff", any_word: bool = False):
     for fa, code in COLORS.items():
@@ -332,15 +337,25 @@ def _parse_logic_block(items, idx, min_indent, state, prog, file_path, allow_fun
 
 def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
     current_sec = None
+    sec_indent = -1
+    last_sec_w = 600
     heading_side = "left"
     last_side = "right"
     logic_state = {"last": None}
 
-    def ensure_sec():
-        nonlocal current_sec
+    def close_sec_if_dedented(cur_indent):
+        nonlocal current_sec, sec_indent
+        if current_sec is not None and sec_indent >= 0 and cur_indent <= sec_indent:
+            current_sec = None
+            sec_indent = -1
+
+    def ensure_sec(cur_indent):
+        nonlocal current_sec, sec_indent
+        close_sec_if_dedented(cur_indent)
         if current_sec is None:
-            current_sec = WebSection()
+            current_sec = WebSection(w=last_sec_w, h=0, bg="#ffffff", kind="section")
             prog.web_sections.append(current_sec)
+            sec_indent = -1
 
     i = 0
     while i < len(web_lines):
@@ -372,6 +387,8 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
             n,
         )
         if m_click:
+            current_sec = None
+            sec_indent = -1
             btn_label = normalize_line(m_click.group(1))
             if i + 1 >= len(web_lines) or web_lines[i + 1][1] <= indent:
                 raise HadiSyntaxError(file_path, line_no, f"بدنه رویداد کلیک دکمه «{btn_label}» خالی است.")
@@ -384,13 +401,33 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
 
         if "عنوان اصلی" in n:
             prog.page_title, i = _read_web_payload(raw, web_lines, i)
-        elif "بخش" in n and any(k in n for k in ("بساز", "ابعاد", "بک گراند", "پس زمینه")):
+        elif "بخش" in n and any(k in n for k in ("بساز", "ابعاد", "عرض", "بک گراند", "پس زمینه")):
             w, h = _parse_dims(n, 800, 600)
             bg = _parse_color(n, "#ffffff")
-            current_sec = WebSection(w=w, h=h, bg=bg)
+            current_sec = WebSection(w=w, h=h, bg=bg, kind="section")
             prog.web_sections.append(current_sec)
+            sec_indent = indent
+            last_sec_w = w
+        elif "خط" in n and any(k in n for k in ("جدا", "افقی", "بساز", "قرار", "بکش")):
+            color = _parse_color(n, "#111111", any_word=True)
+            m_thick = re.search(r"(?:ضخامت|ارتفاع)\s*(\d+)", n)
+            thick = int(m_thick.group(1)) if m_thick else 2
+            if "ضخیم" in n:
+                thick = 4
+            elif "نازک" in n:
+                thick = 1
+            has_explicit_side = any(k in n for k in ("سمت راست", "سمت چپ", "وسط", "تیتر", "پاراگراف"))
+            close_sec_if_dedented(indent)
+            if has_explicit_side and current_sec is not None:
+                side = heading_side if ("تیتر" in n or "پاراگراف" in n) else _parse_side(n, last_side)
+                last_side = side
+                getattr(current_sec, side).append(WebItem(kind="divider", h=thick, color=color))
+            else:
+                prog.web_sections.append(WebSection(w=last_sec_w, h=thick, bg=color, kind="divider"))
+                current_sec = None
+                sec_indent = -1
         elif "تصویر" in n:
-            ensure_sec()
+            ensure_sec(indent)
             m = re.search(r"تصویر\s+([./a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", raw)
             src = m.group(1) if m else ""
             iw, ih = _parse_dims(n, 300, 300)
@@ -398,7 +435,7 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
             last_side = side
             getattr(current_sec, side).append(WebItem(kind="img", src=src, w=iw, h=ih))
         elif "دکمه" in n:
-            ensure_sec()
+            ensure_sec(indent)
             m = re.search(r'[«"]([^»"]+)[»"]', raw)
             label = m.group(1) if m else "دکمه"
             n_clean = re.sub(r'[«"][^»"]+[»"]', "", n)
@@ -407,30 +444,18 @@ def _parse_web_lines(web_lines, prog: HadiProgram, file_path: str):
             last_side = side
             getattr(current_sec, side).append(WebItem(kind="button", text=label, color=color))
         elif "پاراگراف" in n or "متن" in n:
-            ensure_sec()
+            ensure_sec(indent)
             text, i = _read_web_payload(raw, web_lines, i)
             side = heading_side if "تیتر" in n else _parse_side(n, last_side)
             last_side = side
             getattr(current_sec, side).append(WebItem(kind="p", text=text))
         elif "تیتر" in n or "عنوان" in n:
-            ensure_sec()
+            ensure_sec(indent)
             text, i = _read_web_payload(raw, web_lines, i)
             side = _parse_side(n, "right")
             heading_side = side
             last_side = side
             getattr(current_sec, side).append(WebItem(kind="h2", text=text))
-        elif "خط" in n and any(k in n for k in ("جدا", "افقی", "بساز", "قرار", "بکش")):
-            ensure_sec()
-            color = _parse_color(n, "#cbd5e1", any_word=True)
-            m_thick = re.search(r"(?:ضخامت|ارتفاع)\s*(\d+)", n)
-            thick = int(m_thick.group(1)) if m_thick else 2
-            if "ضخیم" in n:
-                thick = 4
-            elif "نازک" in n:
-                thick = 1
-            side = heading_side if ("تیتر" in n or "پاراگراف" in n) else _parse_side(n, last_side)
-            last_side = side
-            getattr(current_sec, side).append(WebItem(kind="divider", h=thick, color=color))
         else:
             raise HadiSyntaxError(file_path, line_no, f"دستور وب «{raw}» شناخته نشد.")
         i += 1

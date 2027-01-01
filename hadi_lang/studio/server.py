@@ -79,7 +79,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
   <header>
     <div class="brand">
       <span>استودیوی زبان هادی</span>
-      <span class="pill">v0.7.1 زنده و آنی</span>
+      <span class="pill">v0.7.3 زنده و آنی</span>
     </div>
     <div class="controls">
       <select id="fileSelect" onchange="loadFile(this.value)"></select>
@@ -450,20 +450,33 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       if (sel.el === 'section') {
         const sec = visualModel.sections[sel.sec];
         if (!sec) return;
+        if (sec.kind === 'divider') {
+          inspector.innerHTML =
+            '<div class="insp-head"><div>ویرایش خط جداکننده تمام‌عرض <span class="live-badge">● تغییر لحظه‌ای فعال</span></div>' +
+            '<button onclick="inspector.classList.remove(\'open\')">بستن</button></div>' +
+            '<div class="insp-grid">' +
+            '<div class="field"><label>عرض خط (پیکسل)</label><input id="fW" type="number" value="' + sec.w + '" oninput="queueVisual(() => liveSection(' + sel.sec + ', true), 80)"></div>' +
+            '<div class="field"><label>ضخامت خط (پیکسل)</label><input id="fH" type="number" min="1" max="20" value="' + (sec.h || 2) + '" oninput="queueVisual(() => liveSection(' + sel.sec + ', true), 60)"></div>' +
+            '<div class="field"><label>رنگ خط</label><input id="fBg" type="color" value="' + escAttr(sec.bg) + '" oninput="queueVisual(() => liveSection(' + sel.sec + ', true), 50)">' + swatchButtons('fBg', 'sec', sel.sec) + '</div>' +
+            '</div><div class="insp-actions"><span class="live-badge">بدون نیاز به دکمه ذخیره</span>' +
+            '<button class="btn-red" onclick="deleteSection(' + sel.sec + ')">حذف خط</button></div>';
+          inspector.classList.add('open');
+          return;
+        }
         inspector.innerHTML =
           '<div class="insp-head"><div>ویرایش بخش ' + (sel.sec + 1) + ' <span class="live-badge">● تغییر لحظه‌ای فعال</span></div>' +
           '<button onclick="inspector.classList.remove(\'open\')">بستن</button></div>' +
           '<div class="insp-grid">' +
-          '<div class="field"><label>عرض (پیکسل)</label><input id="fW" type="number" value="' + sec.w + '" oninput="queueVisual(() => liveSection(' + sel.sec + '), 80)"></div>' +
-          '<div class="field"><label>ارتفاع (پیکسل)</label><input id="fH" type="number" value="' + sec.h + '" oninput="queueVisual(() => liveSection(' + sel.sec + '), 80)"></div>' +
-          '<div class="field"><label>رنگ پس‌زمینه (بک گراند)</label><input id="fBg" type="color" value="' + escAttr(sec.bg) + '" oninput="queueVisual(() => liveSection(' + sel.sec + '), 50)">' + swatchButtons('fBg', 'sec', sel.sec) + '</div>' +
+          '<div class="field"><label>عرض (پیکسل)</label><input id="fW" type="number" value="' + sec.w + '" oninput="queueVisual(() => liveSection(' + sel.sec + ', false), 80)"></div>' +
+          '<div class="field"><label>ارتفاع (۰ = خودکار)</label><input id="fH" type="number" min="0" value="' + sec.h + '" oninput="queueVisual(() => liveSection(' + sel.sec + ', false), 80)"></div>' +
+          '<div class="field"><label>رنگ پس‌زمینه (بک گراند)</label><input id="fBg" type="color" value="' + escAttr(sec.bg) + '" oninput="queueVisual(() => liveSection(' + sel.sec + ', false), 50)">' + swatchButtons('fBg', 'sec', sel.sec) + '</div>' +
           '</div><div class="insp-actions"><span class="live-badge">بدون نیاز به دکمه ذخیره</span>' +
           '<button class="btn-red" onclick="deleteSection(' + sel.sec + ')">حذف بخش</button></div>';
         inspector.classList.add('open');
         return;
       }
 
-      if (sel.el === 'item') {
+            if (sel.el === 'item') {
         const sec = visualModel.sections[sel.sec];
         if (!sec || !sec[sel.col] || !sec[sel.col][sel.idx]) return;
         const item = sec[sel.col][sel.idx];
@@ -504,17 +517,19 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       sendVisualEdit('update_title', { title: el.value });
     }
 
-    function liveSection(secIdx) {
+    function liveSection(secIdx, isDivider) {
       const wEl = document.getElementById('fW');
       const hEl = document.getElementById('fH');
       const bgEl = document.getElementById('fBg');
       if (!wEl || !hEl || !bgEl) return;
       const w = Number(wEl.value), h = Number(hEl.value);
-      if (w < 80 || h < 60) return;
+      if (w < 80) return;
+      if (isDivider && (h < 1 || h > 20)) return;
+      if (!isDivider && h < 0) return;
       sendVisualEdit('update_section', { sec: secIdx, w, h, bg: bgEl.value });
     }
 
-    function deleteSection(secIdx) {
+        function deleteSection(secIdx) {
       if (!confirm('این بخش از صفحه و کد فارسی حذف شود؟')) return;
       lastSelected = null;
       inspector.classList.remove('open');
@@ -859,7 +874,7 @@ def serve_studio(root_dir: str = ".", default_file: str = None, port: int = 7000
             self._send_json({"ok": False, "error": "مسیر نامعتبر"}, code=404)
 
     print("==========================================")
-    print(f"استودیوی زبان هادی (Hadi Studio v0.7.1 — تغییر لحظه‌ای) روی http://localhost:{port} روشن شد!")
+    print(f"استودیوی زبان هادی (Hadi Studio v0.7.3 — تغییر لحظه‌ای) روی http://localhost:{port} روشن شد!")
     print("مرورگر گوشی را باز کن و آدرس بالا را وارد کن.")
     print("برای توقف: Ctrl + C")
     print("==========================================")

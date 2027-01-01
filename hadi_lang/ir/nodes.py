@@ -98,6 +98,7 @@ class WebSection:
     w: int = 800
     h: int = 600
     bg: str = "#ffffff"
+    kind: str = "section"
     right: List[WebItem] = field(default_factory=list)
     center: List[WebItem] = field(default_factory=list)
     left: List[WebItem] = field(default_factory=list)

@@ -242,6 +242,15 @@ def render_body(prog, base_dir, out_dir=None, studio_mode=False, asset_prefix=""
     t_attr = ' data-hadi-el="title"' if studio_mode else ""
     parts = [f'<h1 class="page-header"{t_attr}>{_interpolate_states(prog.page_title, state_set)}</h1>']
     for sec_idx, sec in enumerate(prog.web_sections):
+        sec_attr = f' data-hadi-el="section" data-sec="{sec_idx}"' if studio_mode else ""
+        if getattr(sec, "kind", "section") == "divider":
+            thick = max(1, min(20, int(sec.h or 2)))
+            parts.append(
+                f'<div class="hadi-full-divider" style="width:{sec.w}px;max-width:100%;padding:8px 0;"{sec_attr}>'
+                f'<hr style="border:none;border-top:{thick}px solid {html.escape(sec.bg)};margin:0;width:100%;">'
+                f'</div>'
+            )
+            continue
         cols = []
         for cname in ("right", "center", "left"):
             items = getattr(sec, cname)
@@ -255,9 +264,9 @@ def render_body(prog, base_dir, out_dir=None, studio_mode=False, asset_prefix=""
                     )
                     rendered_items.append(_render_item(x, base_dir, out_dir, state_set, event_map, s_attr, asset_prefix))
                 cols.append(f'<div class="hadi-col hadi-{cname}">' + "\n".join(rendered_items) + "</div>")
-        sec_attr = f' data-hadi-el="section" data-sec="{sec_idx}"' if studio_mode else ""
+        min_h = f"min-height:{sec.h}px;" if sec.h and sec.h > 0 else ""
         parts.append(
-            f'<section class="hadi-section" style="width:{sec.w}px;min-height:{sec.h}px;background:{sec.bg};"{sec_attr}>'
+            f'<section class="hadi-section" style="width:{sec.w}px;{min_h}background:{sec.bg};"{sec_attr}>'
             + "".join(cols) + "</section>"
         )
     return "\n".join(parts)
@@ -306,7 +315,7 @@ def render_full_page(
 </head>
 <body>
   <div id="hadi-root">{body_html}</div>
-  <footer class="hadi-badge">زبان برنامه‌نویسی هادی — نسخه 0.7{wasm_badge}</footer>{runtime_js}{hot_js}{studio_js}
+  <footer class="hadi-badge">زبان برنامه‌نویسی هادی — نسخه 0.7.3{wasm_badge}</footer>{runtime_js}{hot_js}{studio_js}
 </body>
 </html>"""
 

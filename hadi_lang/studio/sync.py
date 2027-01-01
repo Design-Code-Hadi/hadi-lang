@@ -31,6 +31,7 @@ def program_to_visual_model(prog: HadiProgram):
     sections = []
     for sec in prog.web_sections:
         sections.append({
+            "kind": getattr(sec, "kind", "section"),
             "w": sec.w,
             "h": sec.h,
             "bg": sec.bg,
@@ -145,10 +146,24 @@ def regenerate_hadi_source(raw_text: str, prog: HadiProgram, renamed_button=None
     web_lines.append("")
 
     for sec in prog.web_sections:
+        if getattr(sec, "kind", "section") == "divider":
+            c_fa = HEX_TO_FA.get(sec.bg.lower())
+            thick_part = f" با ضخامت {fa_num(sec.h)} پیکسل" if sec.h and sec.h != 2 else ""
+            if c_fa:
+                web_lines.append(f"    یک خط {c_fa} جداکننده{thick_part} قرار بده.")
+            else:
+                web_lines.append(f"    یک خط جداکننده با رنگ {sec.bg}{thick_part} قرار بده.")
+            web_lines.append("")
+            continue
         bg_val = HEX_TO_FA.get(sec.bg.lower(), sec.bg)
-        web_lines.append(
-            f"    یک بخش با ابعاد {fa_num(sec.w)} در {fa_num(sec.h)} پیکسل و بک گراند {bg_val} بساز:"
-        )
+        if sec.h and sec.h > 0:
+            web_lines.append(
+                f"    یک بخش با ابعاد {fa_num(sec.w)} در {fa_num(sec.h)} پیکسل و بک گراند {bg_val} بساز:"
+            )
+        else:
+            web_lines.append(
+                f"    یک بخش با عرض {fa_num(sec.w)} پیکسل و بک گراند {bg_val} بساز:"
+            )
         for col_name in ("right", "center", "left"):
             side_fa = SIDE_TO_FA[col_name]
             for item in getattr(sec, col_name):
@@ -219,7 +234,9 @@ def apply_visual_action(file_path: str, action: str, payload: dict):
         sec_idx = int(payload["sec"])
         sec = prog.web_sections[sec_idx]
         if "w" in payload: sec.w = max(120, int(payload["w"]))
-        if "h" in payload: sec.h = max(80, int(payload["h"]))
+        if "h" in payload:
+            min_sh = 1 if getattr(sec, "kind", "section") == "divider" else 0
+            sec.h = max(min_sh, int(payload["h"]))
         if "bg" in payload: sec.bg = str(payload["bg"])
 
     elif action == "delete_section":
