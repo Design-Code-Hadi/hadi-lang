@@ -107,7 +107,7 @@ def render_full_page(prog, base_dir, out_dir=None, dev_mode=False):
 </head>
 <body>
   <div id="hadi-root">{body_html}</div>
-  <footer class="hadi-badge">زبان برنامه‌نویسی هادی — نسخه 0.3</footer>{hot_js}
+  <footer class="hadi-badge">زبان برنامه‌نویسی هادی — نسخه 0.4</footer>{hot_js}
 </body>
 </html>"""
 

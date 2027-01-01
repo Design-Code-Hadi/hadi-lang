@@ -15,7 +15,13 @@ class BinOp:
     left: "Expr"
     right: "Expr"
 
-Expr = Union[Num, Var, BinOp]
+@dataclass
+class Call:
+    name: str
+    args: List["Expr"]
+    line: int
+
+Expr = Union[Num, Var, BinOp, Call]
 
 @dataclass
 class Assign:
@@ -24,13 +30,51 @@ class Assign:
     line: int
 
 @dataclass
-class PrintNum:
+class PrintExpr:
     expr: Expr
     line: int
 
 @dataclass
+class PrintStr:
+    text: str
+    line: int
+
+@dataclass
+class ReturnStmt:
+    expr: Expr
+    line: int
+
+@dataclass
+class IfStmt:
+    cond: Expr
+    then_body: List["Stmt"]
+    else_body: List["Stmt"]
+    line: int
+
+@dataclass
+class RepeatStmt:
+    count: Expr
+    body: List["Stmt"]
+    line: int
+
+@dataclass
+class WhileStmt:
+    cond: Expr
+    body: List["Stmt"]
+    line: int
+
+Stmt = Union[Assign, PrintExpr, PrintStr, ReturnStmt, IfStmt, RepeatStmt, WhileStmt]
+
+@dataclass
+class FuncDef:
+    name: str
+    params: List[str]
+    body: List[Stmt]
+    line: int
+
+@dataclass
 class WebItem:
-    kind: str  # img, h2, p, button
+    kind: str
     text: str = ""
     src: str = ""
     w: int = 300
@@ -48,6 +92,7 @@ class WebSection:
 
 @dataclass
 class HadiProgram:
-    logic: List[Union[Assign, PrintNum]] = field(default_factory=list)
+    functions: List[FuncDef] = field(default_factory=list)
+    logic: List[Stmt] = field(default_factory=list)
     page_title: str = "سایت زبان هادی"
     web_sections: List[WebSection] = field(default_factory=list)
